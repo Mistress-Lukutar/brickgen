@@ -2,8 +2,8 @@
 File:   main.py
 Brief:  Typer CLI entry point for headless project export of print layouts.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 @app.command()
 def export(
-    project_file: Path = typer.Argument(..., help="BrickGen project (*.json)."),
+    project_file: Path = typer.Argument(..., help="BrickGen project (*.bgp)."),
     out_dir: Path = typer.Option(
         Path.cwd(), "--out-dir", "-o", help="Output directory for the bed files."
     ),

@@ -2,8 +2,8 @@
 File:   test_start_dialog.py
 Brief:  Unit tests for the startup welcome dialog (new/open/recent).
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
@@ -15,12 +15,16 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest  # noqa: E402
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
+from brickgen.core.project import Project  # noqa: E402
 from brickgen.gui.start_dialog import (  # noqa: E402
     _MAX_VISIBLE_ROWS,
     _ROW_HEIGHT,
     StartDialog,
+)
+from brickgen.services.project_io import (  # noqa: E402
+    save_project,
 )
 
 
@@ -134,3 +138,93 @@ def test_centered_over_parent_window() -> None:
     assert dlg.geometry().center() == parent.window().frameGeometry().center()
     dlg.deleteLater()
     parent.deleteLater()
+
+
+# ------------------------------------------------------------------ thumbnails
+
+_FAKE_PNG = (
+    b"\x89PNG\r\n\x1a\n"  # PNG signature
+    b"\x00\x00\x00\rIHDR"  # IHDR chunk
+    b"\x00\x00\x00\x01"  # width=1
+    b"\x00\x00\x00\x01"  # height=1
+    b"\x08\x02\x00\x00\x00\x90wS\xde"  # remaining IHDR bytes
+    b"\x00\x00\x00\x0cIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n\xb4"
+    b"\x00\x00\x00\x00IEND\xaeB`\x82"  # trailing chunks
+)
+
+
+def test_recent_row_with_thumbnail(tmp_path: Path) -> None:
+    '''A .bgp with embedded thumbnail shows a scaled image in the row.'''
+    _ensure_app()
+
+    bgp_path = tmp_path / "thumb.bgp"
+    save_project(Project(), bgp_path, thumbnail_png=_FAKE_PNG)
+    ghost = tmp_path / "ghost.json"  # never created
+
+    dlg = StartDialog([str(bgp_path), str(ghost)])
+    dlg.show()
+
+    # Both rows exist and are enabled (ghost is disabled but has a widget).
+    assert dlg._list.count() == 2
+    good_item = dlg._list.item(0)
+    ghost_item = dlg._list.item(1)
+    assert good_item is not None
+    assert ghost_item is not None
+    assert good_item.flags() & Qt.ItemFlag.ItemIsEnabled
+    assert not ghost_item.flags() & Qt.ItemFlag.ItemIsEnabled
+
+    # The good row has a thumbnail widget (QLabel with pixmap).
+    good_widget = dlg._list.itemWidget(good_item)
+    assert good_widget is not None
+    # Find the first QLabel — it should be the thumbnail.
+    children = good_widget.findChildren(QLabel)
+    assert len(children) >= 2  # at least thumbnail + name label
+
+    dlg.deleteLater()
+
+
+def test_recent_row_without_thumbnail(tmp_path: Path) -> None:
+    '''A legacy .json without a thumbnail renders as normal two-line row.'''
+    _ensure_app()
+    json_path = tmp_path / "legacy.json"
+    json_path.write_text("{}", encoding="utf8")
+
+    dlg = StartDialog([str(json_path)])
+    dlg.show()
+
+    item = dlg._list.item(0)
+    assert item is not None
+    widget = dlg._list.itemWidget(item)
+    assert widget is not None
+    # Should have name + path labels, no thumbnail.
+    labels = widget.findChildren(QLabel)
+    assert len(labels) == 2  # name and path only
+
+    dlg.deleteLater()
+
+
+def test_recent_row_mixed_thumbnail_and_missing(tmp_path: Path) -> None:
+    '''One real .bgp with thumbnail + one missing path: both rows build.'''
+    _ensure_app()
+    bgp_path = tmp_path / "real.bgp"
+    save_project(Project(), bgp_path, thumbnail_png=_FAKE_PNG)
+    ghost = tmp_path / "missing.bgp"  # never created
+
+    dlg = StartDialog([str(bgp_path), str(ghost)])
+    dlg.show()
+
+    assert dlg._list.count() == 2
+
+    # First row (bgp with thumbnail): widget exists, has thumbnail label.
+    good_widget = dlg._list.itemWidget(dlg._list.item(0))
+    assert good_widget is not None
+    good_labels = good_widget.findChildren(QLabel)
+    assert len(good_labels) >= 2  # thumbnail + name + path
+
+    # Second row (missing file): widget exists, no thumbnail.
+    ghost_widget = dlg._list.itemWidget(dlg._list.item(1))
+    assert ghost_widget is not None
+    ghost_labels = ghost_widget.findChildren(QLabel)
+    assert len(ghost_labels) == 2  # name + path only
+
+    dlg.deleteLater()

@@ -2,8 +2,8 @@
 File:   test_placement_view.py
 Brief:  Offscreen PlacementView tests: zone overlays, scene updates, camera.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
@@ -198,16 +198,23 @@ def test_picked_ray_at_bed_frame_does_not_select_piece(
     and falls through to the background — no piece is selected.'''
     view = placement_view_default
 
-    # Place a piece at the origin.
+    # Place a piece away from the frame pixel aimed at below. The first
+    # scene fill frames the pieces closely now, so the test pins its own
+    # pulled-back camera to keep both the piece and the bed corner in view.
     mesh = _small_cube_mesh()
     view.update_scene(
         [mesh],
         [BLOCK_COLOR],
-        [_scene_meta(0.0, 0.0)],
+        [_scene_meta(40.0, 40.0)],
     )
+    cam = view.renderer.GetActiveCamera()
+    cam.SetPosition(60.0, -120.0, 60.0)
+    cam.SetFocalPoint(20.0, 20.0, 0.0)
+    cam.SetViewUp(0, 0, 1)
+    view.renderer.ResetCameraClippingRange()
 
     # Compute the bed-0 frame bottom-left corner in Qt coords.
-    # Bed 0 origin: (0, 0), corners include (0, 0).
+    # Bed 0 origin: (0, 0), corners include (0, 0) — far from the piece.
     renderer = view.renderer
     renderer.SetWorldPoint(0.0, 0.0, 0.0, 1.0)
     renderer.WorldToDisplay()

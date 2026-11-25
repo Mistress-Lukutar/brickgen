@@ -2,8 +2,8 @@
 File:   test_export_panel.py
 Brief:  Offscreen ExportPanel tests: settings sync, change signals, wiring.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations

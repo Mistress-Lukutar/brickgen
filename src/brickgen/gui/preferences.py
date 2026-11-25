@@ -2,11 +2,13 @@
 File:   preferences.py
 Brief:  Modal preferences dialog: precisions and default export format.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
+
+import sys
 
 from pydantic import ValidationError
 from PySide6.QtWidgets import (
@@ -15,13 +17,22 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
+    QHBoxLayout,
     QMessageBox,
+    QPushButton,
     QSpinBox,
     QVBoxLayout,
 )
 
+from brickgen.core.exceptions import BrickGenError
 from brickgen.services.app_settings import AppSettings
 from brickgen.services.export_service import SUPPORTED_FORMATS
+from brickgen.services.fileassoc import (
+    ASSOC_EXTENSION,
+    associate,
+    disassociate,
+    is_associated,
+)
 
 
 class PreferencesDialog(QDialog):
@@ -85,6 +96,37 @@ class PreferencesDialog(QDialog):
 
         layout.addLayout(form)
 
+        # --- File-association control ---
+        self._assoc_btn = QPushButton()
+        self._assoc_btn.setCheckable(False)
+        self._assoc_btn.clicked.connect(self._on_associate_clicked)
+        self._update_assoc_button_text()
+        if sys.platform != "win32":
+            self._assoc_btn.setEnabled(False)
+            self._assoc_btn.setToolTip(
+                "File association is only available on Windows."
+            )
+        else:
+            self._assoc_btn.setToolTip(
+                "Register .bgp files to open with BrickGen.\n"
+                "Windows may still ask you to confirm the default app in Settings."
+            )
+        # Use inline-QSS to match the existing styling of the dialog.
+        self._assoc_btn.setStyleSheet(
+            "QPushButton {"
+            "    padding: 6px 12px;"
+            "    border: 1px solid #aaa;"
+            "    border-radius: 4px;"
+            "    background-color: #f5f5f5;"
+            "}"
+            "QPushButton:hover { background-color: #e8e8e8; }"
+            "QPushButton:disabled { color: #999; background-color: #fafafa; }"
+        )
+        hbox = QHBoxLayout()
+        hbox.addStretch(1)
+        hbox.addWidget(self._assoc_btn)
+        layout.addLayout(hbox)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -111,3 +153,62 @@ class PreferencesDialog(QDialog):
         except ValidationError as exc:
             QMessageBox.warning(self, "Invalid settings", str(exc))
             return None
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        '''Refresh the association button text each time the dialog opens.'''
+        super().showEvent(event)  # type: ignore[attr-defined]
+        self._update_assoc_button_text()
+
+    def _update_assoc_button_text(self) -> None:
+        '''Set the button label to reflect the current association state.'''
+        if is_associated():
+            self._assoc_btn.setText(
+                f"Associated: {ASSOC_EXTENSION} opens with BrickGen \u2713"
+            )
+        else:
+            self._assoc_btn.setText(
+                f"Associate {ASSOC_EXTENSION} with BrickGen"
+            )
+
+    def _on_associate_clicked(self) -> None:
+        '''Toggle the .bgp file association after user confirmation.'''
+        current = is_associated()
+        msg = (
+            f'{"Associate" if not current else "Disassociate"} '
+            f"{ASSOC_EXTENSION} files with BrickGen?"
+        )
+        ret = QMessageBox.question(
+            self,
+            "File Association",
+            msg,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ret != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            if current:
+                disassociate()
+            else:
+                associate()
+        except BrickGenError as exc:
+            QMessageBox.critical(self, "File association", str(exc))
+            self._update_assoc_button_text()
+            return
+
+        # Success message (non-associated → associated).
+        if not current:
+            QMessageBox.information(
+                self,
+                "File Association",
+                f"{ASSOC_EXTENSION} files are now associated with BrickGen. "
+                "You may need to confirm BrickGen as the default app in "
+                "Windows Settings.",
+            )
+        else:
+            QMessageBox.information(
+                self,
+                "File Association",
+                f"{ASSOC_EXTENSION} files have been disassociated from BrickGen.",
+            )
+        self._update_assoc_button_text()

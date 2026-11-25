@@ -2,8 +2,8 @@
 File:   models.py
 Brief:  Pydantic settings model describing the parametric block geometry.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
@@ -168,60 +168,6 @@ class BlockSettings(BaseModel):
     round_cells: list[list[int]] = Field(default_factory=list)
 
     model_config = {"extra": "forbid"}
-
-    @model_validator(mode="before")
-    @classmethod
-    def _migrate_legacy_settings(cls, values: object) -> object:
-        '''Map v1 preset keys and drop derived-v3 legacy keys.
-
-        v1 stored bottom chamfers in ``sloped_cells`` as ``[ix, iy, side]``
-        triplets (now ``chamfered_cells``) and described the stud-less
-        whole-block slope with global ``slope_side``/``slope_rise_units``.
-        Triplet entries are moved to ``chamfered_cells``; a positive global
-        rise on a stud-less block is expanded into per-cell slopes covering
-        the whole grid.  v3 derived ``pin_diameter``, ``pin_height``, and
-        ``tube_inner_diameter`` from fit-clearance fields, so old presets that
-        still carry those keys are silently stripped (``extra="forbid"`` must
-        not reject them).
-        '''
-        if not isinstance(values, dict):
-            return values
-        values = dict(values)
-        legacy_slope = values.pop("sloped_cells", None)
-        if isinstance(legacy_slope, list):
-            triplets: list[list] = []
-            quadruplets: list[list] = []
-            for item in legacy_slope:
-                if isinstance(item, (list, tuple)) and len(item) >= 4:
-                    quadruplets.append(list(item))
-                else:
-                    triplets.append(list(item))
-            if triplets:
-                chamfers = list(values.get("chamfered_cells", []))
-                values["chamfered_cells"] = chamfers + triplets
-            if quadruplets:
-                values["sloped_cells"] = quadruplets
-        rise = values.pop("slope_rise_units", None)
-        side = values.pop("slope_side", None)
-        if (
-            rise is not None
-            and side is not None
-            and not values.get("sloped_cells")
-            and not values.get("pins_enabled", True)
-        ):
-            # v1 whole-block slope: every cell gets the same wedge.
-            cells_x = int(values.get("cells_x", 1))
-            cells_y = int(values.get("cells_y", 1))
-            values["sloped_cells"] = [
-                [ix, iy, str(side), int(rise)]
-                for iy in range(cells_y)
-                for ix in range(cells_x)
-            ]
-        # v3: pin_diameter, pin_height, tube_inner_diameter are now derived.
-        values.pop("pin_diameter", None)
-        values.pop("pin_height", None)
-        values.pop("tube_inner_diameter", None)
-        return values
 
     @field_validator(
         "unit_size",

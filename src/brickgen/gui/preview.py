@@ -2,8 +2,8 @@
 File:   preview.py
 Brief:  PyVista/VTK-based 3D scene preview: multi-block meshes, selection, navigation.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
@@ -138,6 +138,29 @@ MAX_HARDWARE_LINE_WIDTH = 8.0
 # Floor-plane moves require the cursor ray to dip at least this sine below
 # the horizon (~5.7 deg); flatter views would explode pixel deltas.
 _FLOOR_RAY_MIN_SIN = 0.1
+
+
+def _world_bounds_union(
+    boxes: Iterable[tuple[float, float, float, float, float, float]],
+) -> tuple[float, float, float, float, float, float] | None:
+    '''Union of ``(xmin, xmax, ymin, ymax, zmin, zmax)`` boxes.
+
+    Returns:
+        The enclosing box, or ``None`` when *boxes* is empty.
+    '''
+    union: list[float] | None = None
+    for box in boxes:
+        if union is None:
+            union = list(box)
+        else:
+            for k in (0, 2, 4):
+                union[k] = min(union[k], box[k])
+            for k in (1, 3, 5):
+                union[k] = max(union[k], box[k])
+    if union is None:
+        return None
+    return (union[0], union[1], union[2], union[3], union[4], union[5])
+
 
 # Display modes offered by the GUI. Wireframe lines are the edges of the
 # tessellated mesh itself, not separate B-Rep geometry.
@@ -680,6 +703,10 @@ class PreviewWidget(QtInteractor):
     ) -> None:
         '''Replace the whole scene with per-block meshes.
 
+        On the first fill the camera fits to the block bounding boxes and
+        defaults to a front-facing view. Subsequent calls restore the saved
+        camera position (if any).
+
         Args:
             meshes: One pre-tessellated PolyData (or ``None``) per block.
                 A ``None`` entry means "keep the mesh currently stored at
@@ -736,11 +763,44 @@ class PreviewWidget(QtInteractor):
             self.camera_position = camera_position
             self.camera_set = True
         else:
-            # reset_camera: pyvista stub bug (decorated _Wrapped signature).
-            self.reset_camera()  # type: ignore[call-arg]
-            # Mark the camera as deliberately placed: pyvista's add_mesh
-            # resets the camera on later actor additions whenever camera_set
-            # is False, which would yank the view on the first selection.
+            # First fill: fit the camera to the BLOCKS only (world bounds,
+            # actors carry the scene offsets). A bare reset_camera would fit
+            # the floor grid, which spans GRID_EXTENT_CELLS steps and zooms
+            # the view out to the grid horizon.
+            boxes = []
+            for mesh, item in zip(self._scene_meshes, self._scene_meta):
+                if mesh is not None and mesh.n_points > 0:
+                    b = mesh.bounds
+                    z = float(item.get('pos_z', 0.0))
+                    boxes.append(
+                        (
+                            b[0] + float(item['pos_x']),
+                            b[1] + float(item['pos_x']),
+                            b[2] + float(item['pos_y']),
+                            b[3] + float(item['pos_y']),
+                            b[4] + z,
+                            b[5] + z,
+                        )
+                    )
+            bounds = _world_bounds_union(boxes)
+            if bounds is not None:
+                self.reset_camera(bounds=bounds)  # type: ignore[call-arg]
+                # Front-facing default view: the pyvista default looks from
+                # the (+X,+Y,+Z) octant (from behind the model); mirror the
+                # direction to -X-Y so the view comes from the front (-Y).
+                cam = self.renderer.GetActiveCamera()
+                focal = np.asarray(cam.GetFocalPoint(), dtype=float)
+                offset = np.asarray(cam.GetPosition(), dtype=float) - focal
+                front = np.array([-1.0, -1.0, 1.0])
+                norm_front = float(np.linalg.norm(front))
+                pos = focal + front / norm_front * float(np.linalg.norm(offset))
+                cam.SetPosition(*pos)  # type: ignore[arg-type]
+                self.renderer.ResetCameraClippingRange()
+            # An empty scene keeps the current camera (fitting would target
+            # the grid horizon). Mark the camera as deliberately placed:
+            # pyvista's add_mesh resets the camera on later actor additions
+            # whenever camera_set is False, which would yank the view on the
+            # first selection.
             self.camera_set = True
         self._refresh_grid_labels()
         self._update_gizmo()
@@ -752,6 +812,18 @@ class PreviewWidget(QtInteractor):
             "Preview scene: %d blocks / %d points total",
             len(self._scene_meshes),
             sum(m.n_points for m in self._scene_meshes),
+        )
+
+    def scene_snapshot(self) -> tuple[list[pv.PolyData], list[str], list[dict]]:
+        '''Scene data for off-screen preview rendering (services.preview_render).
+
+        Returns copies; safe to call from the save path without disturbing the
+        live widget.
+        '''
+        return (
+            list(self._scene_meshes),
+            list(self._scene_colors),
+            [dict(m) for m in self._scene_meta],
         )
 
     def update_mesh(self, mesh: pv.PolyData, settings: BlockSettings) -> None:

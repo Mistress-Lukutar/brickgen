@@ -2,8 +2,8 @@
 File:   export_service.py
 Brief:  Export of generated solids to STEP/STL/AMF/3MF/SVG/VRML/BREP files.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations

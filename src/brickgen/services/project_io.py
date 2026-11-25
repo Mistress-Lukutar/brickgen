@@ -1,59 +1,52 @@
 '''
 File:   project_io.py
-Brief:  JSON save/load of multi-block GUI projects with legacy settings migration.
+Brief:  ZIP-container save/load of BrickGen multi-block projects (v1 schema).
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
 
 import json
 import logging
-import uuid
+import os
+import zipfile
 from pathlib import Path
 
 from brickgen.core.exceptions import ProjectIOError
-from brickgen.core.models import BlockSettings
 from brickgen.core.project import (
-    BLOCK_FLAG_FIELDS,
-    LAYOUT_FIELDS,
     SHARED_SETTING_FIELDS,
-    BlockInstance,
     Project,
 )
-from brickgen.services.settings_io import SETTINGS_SCHEMA_NAME
 
 logger = logging.getLogger(__name__)
 
 PROJECT_SCHEMA_KEY = "schema"
 PROJECT_SCHEMA_NAME = "brickgen-project"
-PROJECT_SCHEMA_VERSION = 12
-# Versions accepted by load_project: v4/v5 payloads are migrated on the fly
-# (v4 kept pins/tubes flags on the shared settings, v5 moved them onto
-# each block, v6 added print_layout and block uids, v7 added the per-piece
-# rotated90 flag, v8 added the per-project view settings, v9 added the
-# print_layout tools state, v10 added the per-project export settings, v11
-# added the assemble state and the per-block quantity-linked flag, v12
-# added the per-view ``show_gizmo`` flags).
-# v8+ needs no payload backfill: a missing ``view`` / ``print_layout.tools``
-# / ``export`` / ``assemble`` key falls back to the model defaults, matching
-# how pre-v8+ projects rendered.
-_MIGRATABLE_VERSIONS = (4, 5, 6, 7, 8, 9, 10, 11, 12)
+PROJECT_SCHEMA_VERSION = 1
+PROJECT_MIMETYPE = "application/x-brickgen-project"
+PROJECT_FILE_SUFFIX = ".bgp"
+PROJECT_JSON_ENTRY = "project.json"
+PROJECT_THUMBNAIL_ENTRY = "thumbnail.png"
 
 
-def save_project(project: Project, path: Path) -> Path:
-    '''Serialize a project to a JSON file.
+def save_project(
+    project: Project, path: Path, thumbnail_png: bytes | None = None
+) -> None:
+    '''Serialize a project to a ZIP-container file.
+
+    The container holds ``mimetype`` (stored), ``project.json`` (deflated),
+    and optionally ``thumbnail.png`` (stored).  Atomic write via a temp file
+    + ``os.replace``.
 
     Args:
         project: The project to persist.
-        path: Destination ``*.json`` path (parent directories are created).
-
-    Returns:
-        The resolved path of the written file.
+        path: Destination ``*.bgp`` path (parent directories are created).
+        thumbnail_png: Optional PNG bytes; when truthy the entry is added.
 
     Raises:
-        ProjectIOError: If the file cannot be written.
+        ProjectIOError: If the file cannot be written or the ZIP fails.
     '''
     path = path.expanduser().resolve()
     payload = {
@@ -70,35 +63,40 @@ def save_project(project: Project, path: Path) -> Path:
         "view": project.view.model_dump(),
         "export": project.export.model_dump(),
     }
+
+    tmp = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
-        )
-    except OSError as exc:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("mimetype", PROJECT_MIMETYPE, compress_type=zipfile.ZIP_STORED)
+            zf.writestr(
+                PROJECT_JSON_ENTRY,
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                compress_type=zipfile.ZIP_DEFLATED,
+            )
+            if thumbnail_png:
+                zf.writestr(
+                    PROJECT_THUMBNAIL_ENTRY,
+                    thumbnail_png,
+                    compress_type=zipfile.ZIP_STORED,
+                )
+        os.replace(tmp, path)
+    except BaseException as exc:  # noqa: BLE001 - clean up tmp on any failure
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
         raise ProjectIOError(f"Cannot write project to {path}: {exc}") from exc
+
     logger.info("Project saved to %s", path)
-    return path
 
 
 def load_project(path: Path) -> Project:
-    '''Load a project from a JSON file.
+    '''Load a project from a ZIP-container file.
 
-    Supports the current project schema (v12), previous v11 (assemble state
-    and per-block quantity-linked flag), v10 (per-project export settings),
-    v9 (print_layout tools state), v8 (per-project view settings), v7
-    (per-piece rotated90 flag), v6 (print_layout + block uids), v5
-    (per-block pins/tubes flags) and v4 (pins/tubes on shared settings),
-    with automatic migration, plus legacy single-block preset files that
-    lack a ``blocks`` key or carry the old ``brickgen-settings`` schema
-    marker.
-    Pre-v12 files carry no per-view ``show_gizmo`` flags, pre-v11 files
-    carry no ``assemble`` state, pre-v10 files no ``export`` settings,
-    pre-v9 files no ``print_layout.tools`` state and pre-v8 files no view
-    settings, so they load with the model defaults.
+    Supports the current v1 schema with no migrations.  Legacy plain-JSON
+    files (pre-1.0) are detected by their PK-magic and rejected.
 
     Args:
-        path: Source ``*.json`` path.
+        path: Source ``*.bgp`` (or legacy ``*.json``) path.
 
     Returns:
         Validated project instance.
@@ -109,46 +107,72 @@ def load_project(path: Path) -> Project:
     '''
     path = path.expanduser().resolve()
     try:
-        raw = path.read_text(encoding="utf-8")
-        payload = json.loads(raw)
+        raw_bytes = path.read_bytes()
     except OSError as exc:
         raise ProjectIOError(f"Cannot read project file {path}: {exc}") from exc
+
+    # --- Container detection ---
+    if raw_bytes[:4] != b"PK\x03\x04":
+        try:
+            text = raw_bytes.decode("utf-8").lstrip()
+        except UnicodeDecodeError:
+            raise ProjectIOError(f"{path} is not a BrickGen project file") from None
+        if text.startswith("{"):
+            raise ProjectIOError(
+                f"{path} is a legacy plain-JSON project (pre-1.0 schema); "
+                "BrickGen 1.0 only opens .bgp containers"
+            )
+        raise ProjectIOError(f"{path} is not a BrickGen project file")
+
+    # --- ZIP parsing ---
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            names = zf.namelist()
+            if PROJECT_JSON_ENTRY not in names:
+                raise ProjectIOError(f"{path} is not a BrickGen project container")
+
+            # mimetype check (optional but must match if present)
+            if "mimetype" in names:
+                mime_content = zf.read("mimetype")
+                if mime_content.decode("utf-8", errors="replace") != PROJECT_MIMETYPE:
+                    raise ProjectIOError(
+                        f"{path} mimetype mismatch: expected {PROJECT_MIMETYPE!r}, "
+                        f"got {mime_content.decode('utf-8', errors='replace')!r}"
+                    )
+
+            payload = json.loads(zf.read(PROJECT_JSON_ENTRY))
+    except zipfile.BadZipFile:
+        raise ProjectIOError(f"{path} is not a valid ZIP file") from None
     except json.JSONDecodeError as exc:
-        raise ProjectIOError(f"Invalid JSON in {path}: {exc}") from exc
+        raise ProjectIOError(f"Invalid project in {path}: {exc}") from exc
+    except ProjectIOError:
+        raise
+
     if not isinstance(payload, dict):
         raise ProjectIOError(f"Invalid project structure in {path}")
 
+    # --- Schema validation (no migrations) ---
     schema = payload.get(PROJECT_SCHEMA_KEY)
-
-    # --- Legacy detection ---
-    legacy = False
-    if isinstance(schema, dict) and schema.get("name") == SETTINGS_SCHEMA_NAME:
-        # Legacy single-block settings file.
-        legacy = True
-    elif schema is None and "blocks" not in payload:
-        # Schema-less old preset.
-        legacy = True
-
-    if legacy:
-        return _legacy_project(payload, path)
-
-    # --- Current project format ---
-    if isinstance(schema, dict) and schema.get("name") == PROJECT_SCHEMA_NAME:
-        version = schema.get("version")
-        if version not in _MIGRATABLE_VERSIONS:
-            raise ProjectIOError(
-                f"Unsupported project schema version in {path}: {version!r}"
-            )
-        payload = {k: v for k, v in payload.items() if k != PROJECT_SCHEMA_KEY}
-        if version != PROJECT_SCHEMA_VERSION:
-            if version < 5:
-                payload = _migrate_v4_blocks(payload)
-            if version < 6:
-                payload = _migrate_v5_to_v6(payload)
-            if version < 7:
-                payload = _migrate_v6_to_v7(payload)
-    else:
+    if not isinstance(schema, dict):
         raise ProjectIOError(f"{path} is not a {PROJECT_SCHEMA_NAME} project")
+
+    if schema.get("name") != PROJECT_SCHEMA_NAME:
+        raise ProjectIOError(f"{path} is not a {PROJECT_SCHEMA_NAME} project")
+
+    version = schema.get("version")
+    if isinstance(version, bool) or not isinstance(version, int):
+        version_repr = repr(version)
+        raise ProjectIOError(
+            f"{path} has unsupported project schema version {version_repr}; "
+            f"expected {PROJECT_SCHEMA_VERSION}"
+        )
+    if version != PROJECT_SCHEMA_VERSION:
+        raise ProjectIOError(
+            f"{path} has unsupported project schema version {version!r}; "
+            f"expected {PROJECT_SCHEMA_VERSION}"
+        )
+
+    payload = {k: v for k, v in payload.items() if k != PROJECT_SCHEMA_KEY}
 
     try:
         project = Project.model_validate(payload)
@@ -159,103 +183,48 @@ def load_project(path: Path) -> Project:
     return project
 
 
-def _legacy_project(payload: dict, path: Path) -> Project:
-    '''Convert a legacy single-block preset into a one-block project.
+def read_thumbnail(path: Path) -> bytes | None:
+    '''Read the thumbnail PNG from a BrickGen project container.
 
     Args:
-        payload: The parsed JSON dict (without the schema key removed yet).
-        path: Source path for error messages.
+        path: Source ``*.bgp`` path.
 
     Returns:
-        A ``Project`` wrapping the legacy block as a single instance.
+        Thumbnail PNG bytes, or ``None`` when no thumbnail entry exists.
+
+    Raises:
+        ProjectIOError: When the file is not a valid BrickGen container.
     '''
-    cleaned = {k: v for k, v in payload.items() if k != PROJECT_SCHEMA_KEY}
+    path = path.expanduser().resolve()
     try:
-        settings = BlockSettings.model_validate(cleaned)
-    except Exception as exc:  # noqa: BLE001
-        raise ProjectIOError(f"Invalid settings in {path}: {exc}") from exc
+        raw_bytes = path.read_bytes()
+    except OSError as exc:
+        raise ProjectIOError(f"Cannot read project file {path}: {exc}") from exc
 
-    shared = BlockSettings.model_validate(
-        {field: getattr(settings, field) for field in SHARED_SETTING_FIELDS}
-    )
-    block = BlockInstance(
-        cells_x=settings.cells_x,
-        cells_y=settings.cells_y,
-        **{field: getattr(settings, field) for field in BLOCK_FLAG_FIELDS},
-        **{field: getattr(settings, field) for field in LAYOUT_FIELDS},
-    )
-    return Project(settings=shared, blocks=[block])
+    # --- Container detection (same logic as load_project) ---
+    if raw_bytes[:4] != b"PK\x03\x04":
+        try:
+            text = raw_bytes.decode("utf-8").lstrip()
+        except UnicodeDecodeError:
+            raise ProjectIOError(f"{path} is not a BrickGen project file") from None
+        if text.startswith("{"):
+            raise ProjectIOError(
+                f"{path} is a legacy plain-JSON project (pre-1.0 schema); "
+                "BrickGen 1.0 only opens .bgp containers"
+            )
+        raise ProjectIOError(f"{path} is not a BrickGen project file")
 
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            names = zf.namelist()
+            if PROJECT_JSON_ENTRY not in names:
+                raise ProjectIOError(f"{path} is not a BrickGen project container")
 
-def _migrate_v4_blocks(payload: dict) -> dict:
-    '''Backfill the per-block pins/tubes flags of a v4 payload.
+            if PROJECT_THUMBNAIL_ENTRY not in names:
+                return None
 
-    v4 stored ``pins_enabled``/``tubes_enabled`` only on the shared project
-    settings; v5 stores them on every block. The shared values are copied
-    into each block so an old scene renders exactly as it did.
-
-    Args:
-        payload: The parsed project dict (schema key already removed).
-
-    Returns:
-        The payload with every block carrying explicit flag fields.
-    '''
-    settings = payload.get("settings")
-    shared = settings if isinstance(settings, dict) else {}
-    for block in payload.get("blocks") or []:
-        if isinstance(block, dict):
-            for field in BLOCK_FLAG_FIELDS:
-                block.setdefault(field, shared.get(field, True))
-    return payload
-
-
-def _migrate_v5_to_v6(payload: dict) -> dict:
-    '''Backfill uids and print_layout on a v5 payload.
-
-    v5 did not store ``uid`` on blocks or a ``print_layout`` dict; v6 adds
-    both so that print-placement pieces can be stably linked to their block
-    definitions across edits.
-
-    Args:
-        payload: The parsed project dict (schema key already removed).
-
-    Returns:
-        The payload with every block carrying a ``uid`` and a populated
-        ``print_layout`` dict.
-    '''
-    for block in payload.get("blocks") or []:
-        if isinstance(block, dict):
-            block.setdefault("uid", uuid.uuid4().hex)
-
-    layout = payload.get("print_layout")
-    if not isinstance(layout, dict):
-        payload["print_layout"] = {}
-    else:
-        pieces = layout.setdefault("pieces", [])
-        for piece in pieces:
-            if isinstance(piece, dict):
-                piece.setdefault("uid", uuid.uuid4().hex)
-        layout.setdefault("beds", {})
-
-    return payload
-
-
-def _migrate_v6_to_v7(payload: dict) -> dict:
-    '''Backfill the per-piece rotated90 flag on a v6 payload.
-
-    v7 adds ``rotated90`` (90-degree packing rotation set by the placement
-    engine); v6 pieces did not store it, so every piece dict gains the
-    ``False`` default.
-
-    Args:
-        payload: The parsed project dict (schema key already removed).
-
-    Returns:
-        The payload with every piece carrying an explicit ``rotated90``.
-    '''
-    layout = payload.get("print_layout")
-    if isinstance(layout, dict):
-        for piece in layout.get("pieces") or []:
-            if isinstance(piece, dict):
-                piece.setdefault("rotated90", False)
-    return payload
+            return zf.read(PROJECT_THUMBNAIL_ENTRY)
+    except zipfile.BadZipFile:
+        raise ProjectIOError(f"{path} is not a valid ZIP file") from None
+    except ProjectIOError:
+        raise

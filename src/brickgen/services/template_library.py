@@ -2,8 +2,8 @@
 File:   template_library.py
 Brief:  Template library: block layout templates from builtin and user dirs.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
@@ -15,8 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from brickgen.core.exceptions import TemplateError
-from brickgen.core.models import validate_settings
-from brickgen.core.project import LAYOUT_FIELDS, BlockLayout
+from brickgen.core.project import BlockLayout
 
 logger = logging.getLogger(__name__)
 
@@ -62,11 +61,9 @@ def user_templates_dir() -> Path:
 def _load_template_file(path: Path, builtin: bool) -> Template:
     '''Load and validate a single template JSON file.
 
-    Supports the new block-template format (schema name
-    ``brickgen-block-template``) and the legacy settings format
-    (``brickgen-settings``). New-format files are parsed as ``BlockLayout``;
-    legacy files are parsed as full ``BlockSettings`` and converted to a
-    ``BlockLayout`` carrying only the block-level fields.
+    Only the block-template format (schema name ``brickgen-block-template``)
+    is supported; files with a different schema or no schema marker are
+    rejected. New-format files are parsed as ``BlockLayout``.
 
     Args:
         path: Source file.
@@ -99,24 +96,10 @@ def _load_template_file(path: Path, builtin: bool) -> Template:
         except Exception as exc:
             raise TemplateError(f"Invalid template layout in {path}: {exc}") from exc
         return Template(name=name, layout=layout, builtin=builtin)
-    # Legacy format: full BlockSettings → extract block-level fields.
-    try:
-        settings = validate_settings(payload)
-    except Exception as exc:
-        raise TemplateError(f"Invalid template settings in {path}: {exc}") from exc
-    try:
-        layout_dict = {
-            "cells_x": settings.cells_x,
-            "cells_y": settings.cells_y,
-            "pins_enabled": settings.pins_enabled,
-            "tubes_enabled": settings.tubes_enabled,
-        }
-        for field in LAYOUT_FIELDS:
-            layout_dict[field] = getattr(settings, field)
-        layout = BlockLayout.model_validate(layout_dict)
-    except Exception as exc:
-        raise TemplateError(f"Cannot extract block layout from {path}: {exc}") from exc
-    return Template(name=name, layout=layout, builtin=builtin)
+    # Legacy format or missing schema: hard reject.
+    raise TemplateError(
+        f"{path} is not a {TEMPLATE_SCHEMA_NAME} v{TEMPLATE_SCHEMA_VERSION} template"
+    )
 
 
 def list_templates() -> list[Template]:

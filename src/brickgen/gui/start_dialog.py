@@ -2,8 +2,8 @@
 File:   start_dialog.py
 Brief:  Startup welcome dialog: new project, open project, recent list.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor, QShowEvent
+from PySide6.QtGui import QColor, QImage, QPixmap, QShowEvent
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from brickgen import __version__
+from brickgen.services.project_io import read_thumbnail
 
 # Palette mirrors the 3D viewport (preview.VIEWPORT_BG / DEFAULT_BLOCK_COLOR)
 # so the modal blends into the scene shown behind it.
@@ -247,15 +248,44 @@ class StartDialog(QDialog):
                     & ~Qt.ItemFlag.ItemIsSelectable
                 )
                 item.setToolTip("File not found")
+            thumb_bytes: bytes | None = None
+            if exists:
+                try:
+                    thumb_bytes = read_thumbnail(Path(entry))
+                except Exception:  # noqa: BLE001 - legacy .json raises; skip
+                    pass
             self._list.addItem(item)
-            self._list.setItemWidget(item, self._make_row(entry, exists))
+            self._list.setItemWidget(
+                item, self._make_row(entry, exists, thumb_bytes)
+            )
 
-    def _make_row(self, entry: str, exists: bool) -> QWidget:
-        '''Build the name/path label pair shown inside one recent row.'''
+    def _make_row(
+        self, entry: str, exists: bool, thumb_bytes: bytes | None = None
+    ) -> QWidget:
+        '''Build the name/path label pair shown inside one recent row.
+
+        When *thumb_bytes* is provided (a PNG thumbnail from the project), a
+        small scaled image appears on the left of the row.
+        '''
         row = QWidget()
-        lay = QVBoxLayout(row)
-        lay.setContentsMargins(6, 4, 6, 4)
-        lay.setSpacing(1)
+        if thumb_bytes is not None:
+            lay: QHBoxLayout | QVBoxLayout = QHBoxLayout(row)
+            lay.setContentsMargins(4, 2, 6, 2)
+            lay.setSpacing(8)
+            # Thumbnail: scale to ~40 px keeping aspect ratio.
+            img = QImage.fromData(thumb_bytes)
+            pixmap = QPixmap.fromImage(img).scaled(
+                40, 40, Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            thumb_label = QLabel()
+            thumb_label.setPixmap(pixmap)
+            thumb_label.setFixedSize(40, 40)
+            lay.addWidget(thumb_label)
+        else:
+            lay = QVBoxLayout(row)
+            lay.setContentsMargins(6, 4, 6, 4)
+            lay.setSpacing(1)
         name = QLabel(Path(entry).name)
         name.setStyleSheet(
             f"color: {_TEXT if exists else _MUTED}; font-weight: bold;"

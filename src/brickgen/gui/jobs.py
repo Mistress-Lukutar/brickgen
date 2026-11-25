@@ -2,8 +2,8 @@
 File:   jobs.py
 Brief:  Process-based serialized background job queue for CPU-heavy GUI work.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations

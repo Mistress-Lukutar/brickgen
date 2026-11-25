@@ -2,8 +2,8 @@
 File:   test_keys.py
 Brief:  Layout-independent keyboard-key resolution unit tests.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations

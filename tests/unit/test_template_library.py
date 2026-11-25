@@ -2,8 +2,8 @@
 File:   test_template_library.py
 Brief:  Unit tests for the template library service.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
@@ -68,8 +68,8 @@ def test_load_new_format_file(monkeypatch, tmp_path: Path) -> None:
     assert tpl.layout.tubes_enabled is True
 
 
-def test_load_legacy_settings_file(monkeypatch, tmp_path: Path) -> None:
-    '''A legacy brickgen-settings v3 file extracts only block-level fields.'''
+def test_load_legacy_settings_file_raises(monkeypatch, tmp_path: Path) -> None:
+    '''A legacy brickgen-settings v3 file is rejected with TemplateError.'''
     target = tmp_path / "templates"
     target.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(tl, "user_templates_dir", lambda: target)
@@ -78,25 +78,46 @@ def test_load_legacy_settings_file(monkeypatch, tmp_path: Path) -> None:
         "template_name": "Legacy Block",
         "cells_x": 3,
         "cells_y": 2,
-        "unit_size": 4.0,
-        "wall_thickness": 0.8,
-        "block_height": 3.0,
-        "clearance_xy": -0.25,
-        "clearance_z": 0.2,
         "pins_enabled": False,
         "tubes_enabled": False,
-        "sloped_cells": [[0, 0, "+X", 1]],
     }
     (target / "legacy.json").write_text(json.dumps(payload), encoding="utf-8")
     templates = list_templates()
-    mine = [t for t in templates if t.name == "Legacy Block"]
-    assert len(mine) == 1
-    tpl = mine[0]
-    assert tpl.layout.cells_x == 3
-    assert tpl.layout.cells_y == 2
-    assert tpl.layout.pins_enabled is False
-    assert tpl.layout.tubes_enabled is False
-    assert tpl.layout.sloped_cells == [[0, 0, "+X", 1]]
+    legacy = [t for t in templates if t.name == "Legacy Block"]
+    assert len(legacy) == 0
+
+
+def test_load_no_schema_file_raises(monkeypatch, tmp_path: Path) -> None:
+    '''A template file without a schema marker raises TemplateError.'''
+    target = tmp_path / "templates"
+    target.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(tl, "user_templates_dir", lambda: target)
+    payload = {
+        "template_name": "No Schema",
+        "cells_x": 2,
+        "cells_y": 4,
+    }
+    (target / "noschema.json").write_text(json.dumps(payload), encoding="utf-8")
+    templates = list_templates()
+    noschema = [t for t in templates if t.name == "No Schema"]
+    assert len(noschema) == 0
+
+
+def test_load_wrong_schema_file_raises(monkeypatch, tmp_path: Path) -> None:
+    '''A template file with a wrong schema name raises TemplateError.'''
+    target = tmp_path / "templates"
+    target.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(tl, "user_templates_dir", lambda: target)
+    payload = {
+        "schema": {"name": "brickgen-foo", "version": 1},
+        "template_name": "Wrong Schema",
+        "cells_x": 2,
+        "cells_y": 4,
+    }
+    (target / "wrong.json").write_text(json.dumps(payload), encoding="utf-8")
+    templates = list_templates()
+    wrong = [t for t in templates if t.name == "Wrong Schema"]
+    assert len(wrong) == 0
 
 
 def test_save_and_reload_roundtrip(isolated_user_dir: Path) -> None:

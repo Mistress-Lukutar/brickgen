@@ -2,8 +2,8 @@
 File:   test_preview_widget.py
 Brief:  Offscreen PreviewWidget tests: selection scheme, camera navigation, modes.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
@@ -1103,3 +1103,68 @@ def test_gizmo_actors_not_scene_pickable(preview: PreviewWidget) -> None:
             assert not actor.GetPickable(), f"axis {axis} after pick"
     finally:
         preview._gizmo._picker.Pick = original_pick  # type: ignore[assignment]
+
+
+# ------------------------------------------------------- first-fill camera fit
+
+
+def test_first_update_scene_focuses_camera_on_blocks() -> None:
+    '''First update fits the camera to block bounds, not the grid horizon.'''
+    _ensure_app()
+    widget = PreviewWidget()
+    widget.resize(_W, _H)
+    widget.renderer.GetRenderWindow().SetSize(_W, _H)
+    mesh = _cube_mesh()
+    meta = _scene_meta(30.0, 20.0)
+    widget.update_scene([mesh], [BLOCK_COLOR], [meta])
+    try:
+        position, focal, _ = widget.camera_position
+        # Focal point should be near the block center (30, 20).
+        assert abs(focal[0] - 30.0) < 50
+        assert abs(focal[1] - 20.0) < 50
+        # Camera should be close, not at the grid horizon (~25000 units).
+        dist = math.hypot(
+            position[0] - focal[0],
+            position[1] - focal[1],
+            position[2] - focal[2],
+        )
+        assert dist < 1000
+    finally:
+        widget.close()
+
+
+def test_first_update_scene_views_from_front() -> None:
+    '''First update sets a front-facing view (camera on the -Y side).'''
+    _ensure_app()
+    widget = PreviewWidget()
+    widget.resize(_W, _H)
+    widget.renderer.GetRenderWindow().SetSize(_W, _H)
+    mesh = _cube_mesh()
+    meta = _scene_meta(30.0, 20.0)
+    widget.update_scene([mesh], [BLOCK_COLOR], [meta])
+    try:
+        position, focal, _ = widget.camera_position
+        v = np.array(position) - np.array(focal)
+        # View direction should point toward the front (-Y): v[1] < 0.
+        assert v[1] < 0
+        assert v[0] < 0  # also on the -X side (front-left).
+    finally:
+        widget.close()
+
+
+def test_first_update_scene_empty_scene_keeps_camera() -> None:
+    '''Empty first update keeps the current camera position.'''
+    _ensure_app()
+    widget = PreviewWidget()
+    widget.resize(_W, _H)
+    widget.renderer.GetRenderWindow().SetSize(_W, _H)
+    # Set an explicit camera before any scene.
+    cam = widget.renderer.GetActiveCamera()
+    cam.SetPosition(5.0, 5.0, 50.0)
+    cam.SetFocalPoint(5.0, 5.0, 0.0)
+    widget.update_scene([], [], [])
+    try:
+        pos = np.asarray(cam.GetPosition(), dtype=float)
+        np.testing.assert_allclose(pos, [5.0, 5.0, 50.0], atol=1e-6)
+    finally:
+        widget.close()

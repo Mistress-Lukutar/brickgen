@@ -2,8 +2,8 @@
 File:   test_models.py
 Brief:  Unit tests for BlockSettings validation and derived properties.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
@@ -217,8 +217,7 @@ def test_slope_cell_validation() -> None:
     # unknown side
     with pytest.raises(SettingsValidationError, match="must be one of"):
         BlockSettings(cells_x=2, cells_y=1, sloped_cells=[[0, 0, "+Z", 1]])
-    # malformed quadruplet (a 3-element entry is treated as a v1 bottom
-    # chamfer by the migration, so the malformed case uses a bad rise)
+    # malformed quadruplet (bad rise value triggers the "must be ... quadruplet" error)
     with pytest.raises(SettingsValidationError, match="quadruplet"):
         BlockSettings(cells_x=2, cells_y=1, sloped_cells=[[0, 0, "+X", "x"]])
     # out of bounds / excluded cell
@@ -290,43 +289,40 @@ def test_round_cell_combines_with_top_overrides() -> None:
     assert round_flat.has_studs  # only cell (1,0) carries a stud
 
 
-def test_v1_migration() -> None:
-    '''v1 keys map onto the v2 fields on load.'''
-    # global stud-less slope -> per-cell wedges covering the whole grid
-    migrated = validate_settings(
-        {
-            "cells_x": 2,
-            "cells_y": 2,
-            "pins_enabled": False,
-            "tubes_enabled": False,
-            "slope_rise_units": 1,
-            "slope_side": "+X",
-        }
-    )
-    assert migrated.sloped_cells == sorted(
-        [[ix, iy, "+X", 1] for iy in range(2) for ix in range(2)]
-    )
-    assert not migrated.has_studs
-
-    # v1 bottom chamfers (sloped_cells triplets) -> chamfered_cells
-    migrated_chamfers = validate_settings(
-        {"cells_x": 2, "cells_y": 2, "sloped_cells": [[1, 0, "+X"], [0, 1, "+Y"]]}
-    )
-    assert migrated_chamfers.chamfered_cells == [[0, 1, "+Y"], [1, 0, "+X"]]
-    assert migrated_chamfers.sloped_cells == []
-
-    # a global slope with the default studs on was ignored in v1: dropped
-    dropped = validate_settings(
-        {"cells_x": 2, "cells_y": 2, "pins_enabled": True, "slope_rise_units": 3}
-    )
-    assert dropped.sloped_cells == []
-    assert dropped.has_studs
-
-    # v1 quadruplets (already v2-style) pass through untouched
-    kept = validate_settings(
-        {"cells_x": 2, "cells_y": 1, "sloped_cells": [[0, 0, "+X", 2]]}
-    )
-    assert kept.sloped_cells == [[0, 0, "+X", 2]]
+def test_legacy_keys_rejected() -> None:
+    '''Pre-1.0 keys that were silently migrated are now rejected by extra="forbid".'''
+    # slope_side / slope_rise_units (v1 whole-block slope)
+    with pytest.raises(SettingsValidationError, match="slope_side"):
+        validate_settings(
+            {
+                "cells_x": 2,
+                "cells_y": 2,
+                "pins_enabled": False,
+                "slope_rise_units": 1,
+                "slope_side": "+X",
+            }
+        )
+    # pin_diameter / pin_height / tube_inner_diameter (v3 derived keys)
+    with pytest.raises(SettingsValidationError, match="pin_diameter"):
+        validate_settings(
+            {
+                "cells_x": 2,
+                "cells_y": 2,
+                "pin_diameter": 2.65,
+                "pin_height": 2.0,
+                "tube_inner_diameter": 1.0,
+            }
+        )
+    # mix of legacy keys
+    with pytest.raises(SettingsValidationError):
+        validate_settings(
+            {
+                "cells_x": 2,
+                "cells_y": 2,
+                "slope_side": "+Y",
+                "tube_inner_diameter": 1.5,
+            }
+        )
 
 
 # ------------------------------------------------------------ recipe names

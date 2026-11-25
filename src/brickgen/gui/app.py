@@ -2,8 +2,8 @@
 File:   app.py
 Brief:  BrickGen PySide6 main window: project scene, parameters, template library.
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
@@ -18,7 +18,14 @@ from typing import Any, cast
 
 import pyvista as pv
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QShowEvent
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QColor,
+    QIcon,
+    QKeySequence,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -108,13 +115,14 @@ from brickgen.services.placement_service import (
     sync_pieces,
     world_position,
 )
+from brickgen.services.preview_render import render_scene_png
 from brickgen.services.print_export import collect_all_beds, collect_world_entries
 from brickgen.services.project_io import load_project, save_project
 from brickgen.services.template_library import Template
 
 logger = logging.getLogger(__name__)
 
-_PROJECT_FILETYPES = "BrickGen project (*.json);;All files (*.*)"
+_PROJECT_FILETYPES = "BrickGen project (*.bgp);;All files (*.*)"
 _SIDE_OFFSETS = {"+X": (1, 0), "-X": (-1, 0), "+Y": (0, 1), "-Y": (0, -1)}
 
 # Debounce for automatic regeneration after any parameter change, ms.
@@ -123,6 +131,28 @@ AUTO_GENERATE_DELAY_MS = 250
 # Same-label undo coalescing window, ms: continuous edits (spinboxes, grid
 # tweaks) arriving closer than this share one undo step.
 UNDO_BURST_MS = 800
+
+
+def _app_icon_path() -> str | None:
+    '''Resolve the package icon resource to a real filesystem path.
+
+    Returns:
+        Resolved ``Path`` string to ``icon.ico``, or ``None`` when the
+        resource is missing (silently — packaging may omit it in dev builds).
+    '''
+    try:
+        from importlib.resources import as_file
+        from importlib.resources import files as res_files
+
+        resource = res_files("brickgen").joinpath("data", "icon.ico")
+        if isinstance(resource, Path):
+            # Editable installs expose a plain filesystem path without
+            # the Traversable API (.as_file() raises AttributeError).
+            return str(resource) if resource.is_file() else None
+        with as_file(resource) as ctx:
+            return str(ctx)
+    except Exception:  # noqa: BLE001 - icon is optional
+        return None
 
 
 class MainWindow(QMainWindow):
@@ -142,6 +172,10 @@ class MainWindow(QMainWindow):
                 default, which generates immediately.
         '''
         super().__init__()
+        # Window icon from package resource (silently skipped when missing).
+        _icon_path = _app_icon_path()
+        if _icon_path is not None:
+            self.setWindowIcon(QIcon(_icon_path))
         self._app_settings = load_app_settings()
         # Boot guard: the initial placement sync adds the default pieces and
         # would flag the untouched project dirty (unsaved-changes prompt on
@@ -1188,15 +1222,27 @@ class MainWindow(QMainWindow):
         self._save_app_settings()
         self._rebuild_recent_menu()
 
-    def maybe_show_start_dialog(self) -> None:
+    def maybe_show_start_dialog(self, initial_project: str | None = None) -> None:
         '''Show the startup modal (called from ``main()`` after the window
         shows).
+
+        When *initial_project* is provided (argv mode), skip the modal and
+        open directly; fall back to the default scene on load failure.
 
         Scene generation is paused until the modal resolves, so the
         viewport behind it stays empty (grid only). Every exit builds a
         scene: the chosen/recent project, or the default 1x1 project for
         "new", Esc and cancelled open dialogs.
         '''
+        if initial_project is not None:
+            # Command-line project (file association): skip the modal and open
+            # directly; fall back to the default scene when loading fails.
+            self._generation_paused = False
+            if not self._load_project_path(initial_project):
+                self._on_generate()
+                self._set_status("New project created.")
+            return
+
         dialog = StartDialog(self._app_settings.recent_projects, self)
         dialog.exec()
         self._generation_paused = False
@@ -1224,7 +1270,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save project",
-            str(Path(self._default_project_dir()) / f"{stem}.json"),
+            str(Path(self._default_project_dir()) / f"{stem}.bgp"),
             _PROJECT_FILETYPES,
         )
         if not path:
@@ -1240,15 +1286,27 @@ class MainWindow(QMainWindow):
         target = path if path is not None else self._project_path
         if target is None:
             return self._on_save_project_as()
+        thumbnail: bytes | None = None
         try:
-            written = save_project(self._project, Path(target))
+            # Prefer the assembled model (pieces carry pos_z/rot_z variants);
+            # fall back to the planning scene while nothing is assembled.
+            meshes, colors, meta = self._assemble_view.scene_snapshot()
+            if not any(m is not None and m.n_points > 0 for m in meshes):
+                meshes, colors, meta = self._preview.scene_snapshot()
+            thumbnail = render_scene_png(meshes, colors, meta)
+        except Exception:  # noqa: BLE001 - preview is best-effort
+            logger.warning(
+                "Preview render failed; saving without thumbnail", exc_info=True
+            )
+        try:
+            save_project(self._project, Path(target), thumbnail_png=thumbnail)
         except BrickGenError as exc:
             QMessageBox.critical(self, "Save failed", str(exc))
             return False
         self._project_path = Path(target)
         self._mark_clean()
         self._add_recent_project(Path(target))
-        self._set_status(f"Project saved: {written.name}")
+        self._set_status(f"Project saved: {Path(target).name}")
         return True
 
     def _default_project_dir(self) -> str:
@@ -3605,6 +3663,19 @@ class MainWindow(QMainWindow):
         )
 
 
+def _project_path_from_argv(args: list[str]) -> str | None:
+    '''First positional CLI argument naming an existing file, if any.
+
+    The Windows file association launches ``pythonw -m brickgen.gui.app
+    <project.bgp>``; option-style arguments (``-``/``/`` prefix) are not
+    paths and are skipped.
+    '''
+    for arg in args:
+        if arg and not arg.startswith(("-", "/")) and Path(arg).is_file():
+            return arg
+    return None
+
+
 def main() -> None:
     '''Application entry point: configure logging and run the Qt GUI loop.'''
     logging.basicConfig(
@@ -3612,12 +3683,17 @@ def main() -> None:
     )
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)
+    # Application-level icon (falls through to window when set).
+    _icon_path = _app_icon_path()
+    if _icon_path is not None:
+        app.setWindowIcon(QIcon(_icon_path))
     window = MainWindow(defer_start=True)
     window.showMaximized()
+    project_path = _project_path_from_argv(sys.argv[1:])
     # Startup modal over the empty grid scene; singleShot so the main loop
-    # is running when the dialog opens. Scene generation starts once the
-    # modal resolves (see maybe_show_start_dialog).
-    QTimer.singleShot(0, window.maybe_show_start_dialog)
+    # is running when the dialog opens. A .bgp path passed on the command
+    # line (file association) opens directly instead of showing the modal.
+    QTimer.singleShot(0, lambda: window.maybe_show_start_dialog(project_path))
     sys.exit(app.exec())
 
 

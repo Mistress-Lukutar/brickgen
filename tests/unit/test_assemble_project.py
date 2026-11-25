@@ -1,19 +1,20 @@
 '''
 File:   test_assemble_project.py
-Brief:  Project-model and IO tests for the Assemble state (schema v11).
+Brief:  Project-model and IO tests for the Assemble state (schema v1).
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
 
 import json
+import zipfile
 from pathlib import Path
 
 import pytest
 
-from brickgen.core.exceptions import SettingsValidationError
+from brickgen.core.exceptions import ProjectIOError, SettingsValidationError
 from brickgen.core.project import (
     AssembledPiece,
     AssembleState,
@@ -63,7 +64,8 @@ def test_save_load_roundtrip_with_assemble(tmp_path: Path) -> None:
         AssembledPiece(block_uid="a", position_x=10.0, position_z=8.0, rot_z=2),
         AssembledPiece(block_uid="a", flipped=True),
     ]
-    path = save_project(project, tmp_path / "proj.json")
+    path = tmp_path / "proj.bgp"
+    save_project(project, path)
     loaded = load_project(path)
     assert len(loaded.assemble.pieces) == 2
     assert loaded.assemble.pieces[0].position_z == pytest.approx(8.0)
@@ -72,55 +74,61 @@ def test_save_load_roundtrip_with_assemble(tmp_path: Path) -> None:
     assert loaded.blocks[0].quantity_linked is True
 
 
-def test_saved_file_has_schema_v11(tmp_path: Path) -> None:
-    '''Saved JSON carries the assemble key and the current version.'''
+def test_saved_file_has_schema_v1(tmp_path: Path) -> None:
+    '''Saved container carries the assemble key and the current version.'''
     project = Project(blocks=[BlockInstance(uid="a")])
     project.assemble.pieces.append(AssembledPiece(block_uid="a"))
-    path = save_project(project, tmp_path / "proj.json")
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    assert payload["schema"] == {
-        "name": "brickgen-project",
-        "version": PROJECT_SCHEMA_VERSION,
-    }
-    assert "assemble" in payload
-    assert len(payload["assemble"]["pieces"]) == 1
+    path = tmp_path / "proj.bgp"
+    save_project(project, path)
+
+    with zipfile.ZipFile(path, "r") as zf:
+        payload = json.loads(zf.read("project.json"))
+        assert payload["schema"] == {
+            "name": "brickgen-project",
+            "version": PROJECT_SCHEMA_VERSION,
+        }
+        assert "assemble" in payload
+        assert len(payload["assemble"]["pieces"]) == 1
+
+    # Compact JSON: no newline or indent — raw bytes start with the opening brace.
+    with zipfile.ZipFile(path, "r") as zf:
+        raw = zf.read("project.json")
+        assert raw.startswith(b'{"schema":{"name":"brickgen-project","version":1}')
 
 
-def test_v10_project_loads_with_default_assemble(tmp_path: Path) -> None:
-    '''A v10 payload (no assemble key) loads with the model defaults.'''
+def test_container_missing_assemble_loads_default(tmp_path: Path) -> None:
+    '''A container whose project.json omits "assemble" loads with an empty
+    default AssembleState.'''
     payload = {
-        "schema": {"name": "brickgen-project", "version": 10},
+        "schema": {"name": "brickgen-project", "version": PROJECT_SCHEMA_VERSION},
         "settings": {},
-        "blocks": [
-            {
-                "uid": "blk",
-                "cells_x": 2,
-                "cells_y": 1,
-            }
-        ],
+        "blocks": [{"uid": "blk", "cells_x": 1, "cells_y": 1}],
         "print_layout": {},
         "view": {},
         "export": {},
     }
-    path = tmp_path / "v10.json"
-    path.write_text(json.dumps(payload), encoding="utf-8")
+    path = tmp_path / "no_assemble.bgp"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "mimetype",
+            "application/x-brickgen-project",
+            compress_type=zipfile.ZIP_STORED,
+        )
+        zf.writestr(
+            "project.json", json.dumps(payload), compress_type=zipfile.ZIP_DEFLATED
+        )
+
     project = load_project(path)
     assert project.assemble == AssembleState()
     assert len(project.blocks) == 1
-    # Saving again writes the CURRENT schema version.
-    saved = save_project(project, tmp_path / "upgraded.json")
-    reloaded = load_project(saved)
-    assert json.loads(saved.read_text(encoding="utf-8"))["schema"]["version"] == (
-        PROJECT_SCHEMA_VERSION
-    )
-    assert reloaded.blocks[0].uid == "blk"
 
 
 def test_linked_quantity_zero_roundtrip(tmp_path: Path) -> None:
     '''A linked block with zero quantity (no placed copies) roundtrips.'''
     project = Project(blocks=[BlockInstance(uid="a", quantity=0)])
     project.blocks[0].quantity_linked = True
-    path = save_project(project, tmp_path / "proj.json")
+    path = tmp_path / "proj.bgp"
+    save_project(project, path)
     loaded = load_project(path)
     assert loaded.blocks[0].quantity == 0
     assert loaded.blocks[0].quantity_linked is True
@@ -134,7 +142,16 @@ def test_invalid_assemble_piece_rejected(tmp_path: Path) -> None:
         "blocks": [{"uid": "blk", "cells_x": 1, "cells_y": 1}],
         "assemble": {"pieces": [{"block_uid": "blk", "rot_z": 9}]},
     }
-    path = tmp_path / "bad.json"
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    with pytest.raises(Exception, match="rot_z"):
+    path = tmp_path / "bad.bgp"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "mimetype",
+            "application/x-brickgen-project",
+            compress_type=zipfile.ZIP_STORED,
+        )
+        zf.writestr(
+            "project.json", json.dumps(payload), compress_type=zipfile.ZIP_DEFLATED
+        )
+
+    with pytest.raises(ProjectIOError, match="Invalid project"):
         load_project(path)

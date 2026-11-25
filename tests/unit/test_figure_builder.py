@@ -2,8 +2,8 @@
 File:   test_figure_builder.py
 Brief:  Unit tests for blocks with excluded cells (figure variants).
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations

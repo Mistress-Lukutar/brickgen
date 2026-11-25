@@ -2,8 +2,8 @@
 File:   test_app_tabs.py
 Brief:  Integration tests for the MainWindow tab integration (S4).
 Author: Mistress-Lukutar
-Date:   2026-11-23
-Version: v0.22.0
+Date:   2026-11-25
+Version: v1.0.0
 '''
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import os
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -37,7 +38,7 @@ from brickgen.services.placement_service import (  # noqa: E402
     sync_pieces,
     world_position,
 )
-from brickgen.services.project_io import save_project  # noqa: E402
+from brickgen.services.project_io import read_thumbnail, save_project  # noqa: E402
 
 # vtk 9.6 numpy_support sets .shape on arrays, deprecated in numpy 2.5; the
 # warning fires from the preview pipeline exercised by the app smoke test.
@@ -732,7 +733,7 @@ def test_load_project_path_loads_and_records_recent(
     '''_load_project_path loads a saved project and records it as recent.'''
     _reset_state(window)
     _isolate_settings(window, monkeypatch, tmp_path)
-    path = tmp_path / "proj.json"
+    path = tmp_path / "proj.bgp"
     save_project(window._project, path)
 
     assert window._load_project_path(str(path)) is True
@@ -740,9 +741,67 @@ def test_load_project_path_loads_and_records_recent(
     assert window._dirty is False
     assert [Path(p) for p in window._app_settings.recent_projects] == [path]
     names = [a.text() for a in window._recent_menu.actions() if not a.isSeparator()]
-    assert names == ["proj.json", "Clear Recent List"]
+    assert names == ["proj.bgp", "Clear Recent List"]
 
     _wait_applied(window)  # scene regenerated for the tests that follow
+    window._dirty = False
+
+
+def test_write_project_embeds_thumbnail(
+    window: MainWindow, tmp_path: Path, monkeypatch: Any
+) -> None:
+    '''_write_project renders a thumbnail and embeds it in the saved .bgp.
+
+    The render source prefers the ASSEMBLE scene; the planning scene is
+    only the fallback while nothing is assembled.
+    '''
+    _reset_state(window)
+    _isolate_settings(window, monkeypatch, tmp_path)
+    path = tmp_path / "proj.bgp"
+
+    # Ensure the scene has been built (generation must have landed).
+    _wait_applied(window)
+    window._dirty = False
+
+    # Real end-to-end render: assemble scene is empty here, so the hook
+    # must fall back to the planning scene and still embed a valid PNG.
+    assert window._write_project(path) is True
+    thumb = read_thumbnail(path)
+    assert thumb is not None
+    assert thumb[:4] == b'\x89PNG'
+
+    # Recorder: capture which scene snapshot the hook renders.
+    recorded: list[tuple[list, list, list]] = []
+    fake_png = b'\x89PNG\r\n\x1a\n' + b'renderer-output'
+    monkeypatch.setattr(
+        'brickgen.gui.app.render_scene_png',
+        lambda meshes, colors, meta: recorded.append((meshes, colors, meta))
+        or fake_png,
+    )
+
+    # Assemble scene still empty -> hook falls back to the planning scene.
+    path2 = tmp_path / 'fallback.bgp'
+    assert window._write_project(path2) is True
+    meshes, colors, meta = recorded[-1]
+    assert meshes == window._preview.scene_snapshot()[0]
+    assert meta == window._preview.scene_snapshot()[2]
+
+    # Non-empty assemble scene wins over the planning scene. The meshes only
+    # need the n_points contract the hook checks before choosing the source.
+    fake_meshes = [SimpleNamespace(n_points=3)]
+    fake_colors = ['#123456']
+    fake_meta = [{'pos_x': 1.0, 'pos_y': 2.0, 'pos_z': 3.0, 'rot_z': 1}]
+    monkeypatch.setattr(
+        window._assemble_view,
+        'scene_snapshot',
+        lambda: (fake_meshes, fake_colors, fake_meta),
+    )
+    path3 = tmp_path / 'assemble.bgp'
+    assert window._write_project(path3) is True
+    assert recorded[-1][0] is fake_meshes
+    assert recorded[-1][1] is fake_colors
+    assert recorded[-1][2] is fake_meta
+    assert read_thumbnail(path3) == fake_png
     window._dirty = False
 
 
@@ -753,17 +812,29 @@ def test_load_project_path_invalid_file(
     _reset_state(window)
     _isolate_settings(window, monkeypatch, tmp_path)
     before = window._project
-    bad = tmp_path / "broken.json"
-    bad.write_text("{nope", encoding="utf-8")
+
+    # Plain-garbage JSON (not starting with PK magic): loader detects legacy.
+    bad_json = tmp_path / "broken.json"
+    bad_json.write_text("{nope", encoding="utf-8")
     boxes: list[str] = []
     monkeypatch.setattr(
         "brickgen.gui.app.QMessageBox.critical",
         lambda *a, **k: boxes.append(str(a[2])),
     )
 
-    assert window._load_project_path(str(bad)) is False
+    assert window._load_project_path(str(bad_json)) is False
     assert len(boxes) == 1
-    assert "Invalid JSON" in boxes[0]
+    assert "legacy" in boxes[0]
+    assert window._project is before
+
+    # Corrupt ZIP container (starts with PK magic but invalid contents).
+    boxes.clear()
+    bad_zip = tmp_path / "broken.bgp"
+    bad_zip.write_bytes(b"PK\x03\x04" + b"\x00" * 100)
+
+    assert window._load_project_path(str(bad_zip)) is False
+    assert len(boxes) == 1
+    assert "not a valid ZIP file" in boxes[0]
     assert window._project is before
     window._dirty = False
 
@@ -774,7 +845,7 @@ def test_recent_menu_dedupe_missing_clear(
     '''Recent list dedupes, disables missing files and clears on request.'''
     _reset_state(window)
     _isolate_settings(window, monkeypatch, tmp_path)
-    path = tmp_path / "one.json"
+    path = tmp_path / "one.bgp"
     save_project(window._project, path)
 
     window._add_recent_project(path)
@@ -783,15 +854,15 @@ def test_recent_menu_dedupe_missing_clear(
     actions = {
         a.text(): a for a in window._recent_menu.actions() if not a.isSeparator()
     }
-    assert set(actions) == {"one.json", "Clear Recent List"}
-    assert actions["one.json"].isEnabled()
+    assert set(actions) == {"one.bgp", "Clear Recent List"}
+    assert actions["one.bgp"].isEnabled()
 
-    ghost = tmp_path / "ghost.json"  # never created
+    ghost = tmp_path / "ghost.bgp"  # never created
     window._add_recent_project(ghost)
     actions = {
         a.text(): a for a in window._recent_menu.actions() if not a.isSeparator()
     }
-    assert not actions["ghost.json"].isEnabled()
+    assert not actions["ghost.bgp"].isEnabled()
 
     window._on_clear_recent()
     assert window._app_settings.recent_projects == []
@@ -836,7 +907,7 @@ def test_maybe_show_start_dialog_open(
     _reset_state(window)
     _isolate_settings(window, monkeypatch, tmp_path)
     window._dirty = False  # _confirm_discard would open a blocking modal
-    path = tmp_path / "opened.json"
+    path = tmp_path / "opened.bgp"
     save_project(window._project, path)
 
     class _StubDialog:
@@ -862,7 +933,7 @@ def test_maybe_show_start_dialog_recent(
     _reset_state(window)
     _isolate_settings(window, monkeypatch, tmp_path)
     window._dirty = False  # _confirm_discard would open a blocking modal
-    path = tmp_path / "picked.json"
+    path = tmp_path / "picked.bgp"
     save_project(window._project, path)
 
     class _StubDialog:
@@ -878,6 +949,94 @@ def test_maybe_show_start_dialog_recent(
     assert window._project_path == path
     _wait_applied(window)
     window._dirty = False
+
+
+def test_maybe_show_start_dialog_initial_project_opens_file(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    '''argv mode: initial_project opens directly without the modal.'''
+    _ensure_app()
+
+    class _StubDialog:
+        def __init__(self, recent: list[str], parent: Any = None) -> None:
+            pass
+
+        def exec(self) -> int:
+            raise AssertionError("StartDialog must not be shown")
+
+    monkeypatch.setattr("brickgen.gui.app.StartDialog", _StubDialog)
+    win = MainWindow(defer_start=True)
+    path = tmp_path / "p.bgp"
+    save_project(win._project, path)
+
+    win.maybe_show_start_dialog(str(path))
+    assert win._generation_paused is False
+    assert win._project_path == path
+    assert len(win._project.blocks) == 1
+    win._dirty = False
+    win.close()
+
+
+def test_maybe_show_start_dialog_initial_project_load_failure_falls_back(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    '''argv mode with an invalid file falls back to the default scene.'''
+    _ensure_app()
+
+    class _StubDialog:
+        def __init__(self, recent: list[str], parent: Any = None) -> None:
+            pass
+
+        def exec(self) -> int:
+            raise AssertionError("StartDialog must not be shown")
+
+    monkeypatch.setattr("brickgen.gui.app.StartDialog", _StubDialog)
+
+    critical_calls: list[tuple[Any, str, str]] = []
+
+    def _record_critical(parent: Any, title: str, text: str) -> None:
+        critical_calls.append((parent, title, text))
+        return None  # not exec-modal
+
+    monkeypatch.setattr("brickgen.gui.app.QMessageBox.critical", _record_critical)
+
+    bad = tmp_path / "bad.bgp"
+    bad.write_bytes(b"not a zip")
+
+    win = MainWindow(defer_start=True)
+    win.maybe_show_start_dialog(str(bad))
+    assert len(critical_calls) == 1
+    assert critical_calls[0][1] == "Open failed"
+    assert len(win._project.blocks) == 1
+    win._dirty = False
+    win.close()
+
+
+def test_project_path_from_argv(tmp_path: Path) -> None:
+    '''_project_path_from_argv skips flags, non-existent paths; returns
+    the first existing file.'''
+    from brickgen.gui.app import _project_path_from_argv
+
+    # Empty list returns None.
+    assert _project_path_from_argv([]) is None
+
+    # Flags are skipped.
+    assert _project_path_from_argv(["-f"]) is None
+    assert _project_path_from_argv(["/skipupdate"]) is None
+
+    # Non-existent file is skipped.
+    assert _project_path_from_argv(["missing.bgp"]) is None
+
+    # Existing file path is returned.
+    f = tmp_path / "proj.bgp"
+    f.write_text("test")
+    assert _project_path_from_argv([str(f)]) == str(f)
+
+    # First existing file wins among mixed args.
+    g = tmp_path / "other.bgp"
+    g.write_text("other")
+    result = _project_path_from_argv(["-f", str(g), str(f)])
+    assert result == str(g)
 
 
 def test_mark_dirty_boot_guard(window: MainWindow) -> None:
