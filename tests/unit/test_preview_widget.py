@@ -45,6 +45,9 @@ pytestmark = [
 
 _W, _H = 400, 300
 _CENTER = QPoint(_W // 2, _H // 2)
+# World unit vectors of the gizmo's horizontal axes (screen pick tests).
+_X_DIR = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+_Y_DIR = np.array([0.0, 1.0, 0.0], dtype=np.float64)
 
 # VTK property representation ids (vtkProperty::RepresentationType).
 _VTK_WIREFRAME = 1
@@ -811,6 +814,7 @@ def test_empty_scene_update_removes_block_actors(
 
 # ---------------------------------------------------------------- axis-lock
 
+
 def _stub_ray(
     view: PreviewWidget, target_x: float, target_y: float, target_z: float = 2.5
 ):
@@ -822,6 +826,7 @@ def _stub_ray(
 
 
 # ------------------------------------------------------------------ engage
+
 
 def test_axis_lock_engages_without_jump(preview: PreviewWidget) -> None:
     '''Locking an axis on a fresh grab must not jump the selection.
@@ -854,6 +859,7 @@ def test_axis_lock_engages_without_jump(preview: PreviewWidget) -> None:
 
 # ------------------------------------------------------------------ X move
 
+
 def test_axis_lock_x_moves_only_x(preview: PreviewWidget) -> None:
     '''Locking X constrains movement to world-X only; Y stays frozen.'''
     preview.set_selection({0}, 0)
@@ -881,6 +887,7 @@ def test_axis_lock_x_moves_only_x(preview: PreviewWidget) -> None:
 
 # --------------------------------------------------------------- toggle off
 
+
 def test_axis_lock_toggle_off(preview: PreviewWidget) -> None:
     '''Repeating the same axis-lock toggles it off; diagonal move moves freely.'''
     preview.set_selection({0}, 0)
@@ -904,6 +911,7 @@ def test_axis_lock_toggle_off(preview: PreviewWidget) -> None:
 
 
 # -------------------------------------------------------- plane lock shift_x
+
 
 def test_plane_lock_shift_x_moves_only_y(preview: PreviewWidget) -> None:
     '''Shift+X (plane mode) excludes X from movement; only Y changes.'''
@@ -931,6 +939,7 @@ def test_plane_lock_shift_x_moves_only_y(preview: PreviewWidget) -> None:
 
 # ----------------------------------------------------- Z rejected on planning
 
+
 def test_z_lock_rejected_on_planning(preview: PreviewWidget) -> None:
     '''Planning tab active_axes = {x,y}: locking Z returns False.'''
     preview.set_selection({0}, 0)
@@ -943,6 +952,7 @@ def test_z_lock_rejected_on_planning(preview: PreviewWidget) -> None:
 
 
 # -------------------------------------------------------- guides during lock
+
 
 def test_guides_drawn_during_locked_move(preview: PreviewWidget) -> None:
     '''Locked moves draw guide lines; toggling off draws both axes.'''
@@ -973,6 +983,7 @@ def test_guides_drawn_during_locked_move(preview: PreviewWidget) -> None:
 
 
 # ------------------------------------------------------- gizmo visibility
+
 
 def test_gizmo_visibility_follows_state(preview: PreviewWidget) -> None:
     '''Gizmo is visible only when enabled+selection+not grabbing.'''
@@ -1005,6 +1016,7 @@ def test_gizmo_visibility_follows_state(preview: PreviewWidget) -> None:
 
 
 # ---------------------------------------------------- gizmo arrow drag
+
 
 def test_gizmo_arrow_drag_commits_axis_move(preview: PreviewWidget) -> None:
     '''Clicking a gizmo axis starts a constrained grab; release commits.'''
@@ -1066,43 +1078,63 @@ def test_gizmo_arrow_drag_commits_axis_move(preview: PreviewWidget) -> None:
         preview._gizmo_axis_at = original  # type: ignore[method-assign]
 
 
-def test_gizmo_actors_not_scene_pickable(preview: PreviewWidget) -> None:
-    '''Gizmo arrows must be invisible to the block scene picker but still
-    axis-pickable.
+def test_gizmo_screen_space_capture(preview: PreviewWidget) -> None:
+    '''Gizmo capture is screen-space and lives on an overlay renderer.
 
-    Each gizmo actor is added with ``pickable=False`` so clicks on an arrow
-    pass through to the solid block underneath.  The dedicated cell picker
-    temporarily enables picking, finds the hit, then restores ``False``.
+    Arrows render on the layer-1 overlay renderer (never occluded by the
+    scene, never visible to the block picker); ``pick_axis`` measures the
+    cursor's pixel distance to the projected arrow segments, so the
+    nearest axis wins regardless of the scene geometry under the cursor.
     '''
     # Enable gizmo and select a block (same setup as the arrow-drag test).
     preview.set_show_gizmo(True)
     preview.set_selection({0}, 0)
     preview._update_gizmo()
-    assert preview._gizmo is not None
+    preview.render()
+    gizmo = preview._gizmo
+    assert gizmo is not None
 
     # Every gizmo actor must be invisible to the scene picker.
-    for axis, actor in preview._gizmo._actors.items():
+    for axis, actor in gizmo._actors.items():
         assert not actor.GetPickable(), f"axis {axis}"
 
-    # Mock the VTK picker so pick_axis returns a valid hit regardless of pos.
-    original_pick = preview._gizmo._picker.Pick
-    mock_actor = list(preview._gizmo._actors.values())[0]
-    def _mock_pick(*args, **kwargs):  # noqa: ANN001, ANN003 - VTK args
-        preview._gizmo._picker.GetActor = lambda: mock_actor
-        return True
-    preview._gizmo._picker.Pick = _mock_pick  # type: ignore[assignment]
+    # The arrows live on the dedicated layer-1 overlay renderer.
+    window = preview.render_window
+    assert window is not None
+    assert window.GetNumberOfLayers() >= 2
+    assert window.GetRenderers().IsItemPresent(gizmo._overlay)
 
-    try:
-        # pick_axis temporarily enables picking, finds the axis, restores.
-        result = preview._gizmo.pick_axis(preview, _CENTER)
-        assert result is not None
-        assert result in ("x", "y", "z")
+    # Widget coordinates of a world point: project via the base renderer
+    # (VTK display coords are y-up, Qt widget coords are y-down).
+    def _qt_pos(world: np.ndarray) -> QPoint:
+        renderer = preview.renderer
+        renderer.SetWorldPoint(*world, 1.0)
+        renderer.WorldToDisplay()
+        dx, dy, _ = renderer.GetDisplayPoint()
+        return QPoint(int(round(dx)), int(round(preview.size().height() - dy)))
 
-        # After pick_axis: all actors must still be unpickable (restored).
-        for axis, actor in preview._gizmo._actors.items():
-            assert not actor.GetPickable(), f"axis {axis} after pick"
-    finally:
-        preview._gizmo._picker.Pick = original_pick  # type: ignore[assignment]
+    # The gizmo is screen-fixed: after a render the arm spans GIZMO_SIZE_PX.
+    step = gizmo._scale * 0.5  # middle of each arrow (on the shaft)
+    center = gizmo._center
+
+    # Re-aim the camera diagonally first: the fixture's front view looks
+    # straight down the Y arrow (end-on arrows project onto the gizmo
+    # center, which is genuinely ambiguous), while a diagonal view keeps
+    # both XY arrows long and well separated on screen.
+    cam = preview.renderer.GetActiveCamera()
+    cam.SetPosition(*(center + np.array([70.0, -70.0, 60.0])))
+    cam.SetFocalPoint(*center)
+    cam.SetViewUp(0, 0, 1)
+    preview.renderer.ResetCameraClippingRange()
+    preview.render()
+
+    # Mid-X arrow → "x"; mid-Y arrow → "y" (base widget has XY axes only).
+    assert gizmo.pick_axis(preview, _qt_pos(center + step * _X_DIR)) == "x"
+    assert gizmo.pick_axis(preview, _qt_pos(center + step * _Y_DIR)) == "y"
+
+    # A point 200 px away from the x-arrow midpoint captures nothing.
+    mid = _qt_pos(center + step * _X_DIR)
+    assert gizmo.pick_axis(preview, QPoint(mid.x() + 200, mid.y() + 200)) is None
 
 
 # ------------------------------------------------------- first-fill camera fit

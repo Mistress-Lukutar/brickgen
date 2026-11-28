@@ -31,7 +31,7 @@ from pyvistaqt import QtInteractor
 
 from brickgen.core.models import BlockSettings
 from brickgen.gui.keys import event_key
-from brickgen.gui.move_gizmo import GIZMO_LENGTH_STEPS, MoveGizmo
+from brickgen.gui.move_gizmo import MoveGizmo
 
 logger = logging.getLogger(__name__)
 
@@ -672,10 +672,10 @@ class PreviewWidget(QtInteractor):
         self._grab_free_anchor: np.ndarray | None = None
         self._grab_free_dz: float = 0.0
         # Axis-lock state (X/Y/Z lock movement to a single axis or plane).
-        # Move gizmo (View menu): draggable arrow cross at the selection center.
+        # Move gizmo (View menu): screen-fixed draggable arrow cross at the
+        # selection center (overlay renderer + screen-space axis capture).
         self._gizmo_enabled = False
         self._gizmo: MoveGizmo | None = None
-        self._gizmo_step: float | None = None
         # Axis-lock state (X/Y/Z lock movement to a single axis or plane).
         self._axis_lock: str | None = None
         self._axis_plane = False
@@ -979,7 +979,8 @@ class PreviewWidget(QtInteractor):
 
         No render inside — callers render once. The gizmo is visible when
         enabled, there is a selection, and no grab/placement is active.
-        Grid-scale changes trigger a rebuild of the arm geometry.
+        The arrows are unit-length meshes scaled per frame to a constant
+        on-screen size, so nothing here depends on the grid step.
         '''
         visible = (
             self._gizmo_enabled
@@ -992,20 +993,9 @@ class PreviewWidget(QtInteractor):
                 self._gizmo.set_visible(False)
             return
 
-        step = max(self.grid_step(), 1e-9)
-        length = GIZMO_LENGTH_STEPS * step
         if self._gizmo is None:
             self._gizmo = MoveGizmo(self.active_axes(), AXIS_COLORS, AXIS_VECTORS)
-            self._gizmo.build(length)
-            self._gizmo_step = self.grid_step()
-            self._gizmo.add_actors(self)
-        elif (
-            self._gizmo_step is None or abs(self.grid_step() - self._gizmo_step) > 1e-9
-        ):
-            # Grid scale changed: rebuild the arm geometry through the view.
-            self._gizmo.remove_actors(self)
-            self._gizmo.build(length)
-            self._gizmo_step = self.grid_step()
+            self._gizmo.build()
             self._gizmo.add_actors(self)
         self._gizmo.place(self._selection_center())
         self._gizmo.set_visible(True)
@@ -1221,25 +1211,40 @@ class PreviewWidget(QtInteractor):
                 # Single-axis: absorb the engagement cursor's projection onto
                 # the axis line into the origin, so the first constrained
                 # frame is a no-move (the lock never jumps the selection).
+                # Provisional origin (offset 0) feeds the raw-delta math.
                 self._constraint_origin = center.copy()
                 raw0 = self._constrained_raw_delta(pos)
-                if raw0 is not None:
-                    idx = {'x': 0, 'y': 1, 'z': 2}[str(self._axis_lock)]
-                    self._constraint_origin[idx] += float(raw0[idx])
+                if raw0 is None:
+                    # The press ray cannot resolve along the axis yet (the
+                    # cursor sits at the axis vanishing point from oblique
+                    # views): defer engagement so a late-resolving ray never
+                    # jumps the selection by the unresolved offset.
+                    self._constraint_anchor = None
+                    self._constraint_origin = None
+                    self._constraint_zero = None
+                    return None
+                idx = {'x': 0, 'y': 1, 'z': 2}[str(self._axis_lock)]
+                self._constraint_origin[idx] += float(raw0[idx])
             else:
                 # Plane mode: origin = cursor ray intersection with the plane
-                # through the center (fallback: the center itself when the
-                # ray is too parallel to the plane).
+                # through the center. An unresolvable ray defers engagement
+                # the same way (origin=center would jump on later frames).
                 lock = self._axis_lock
                 assert lock is not None  # constrained path only when locked
-                self._constraint_origin = center.copy()
                 ray = self._cursor_ray(pos)
-                if ray is not None:
-                    point = self._ray_plane_point(
+                point = (
+                    None
+                    if ray is None
+                    else self._ray_plane_point(
                         ray, self._constraint_anchor, AXIS_VECTORS[lock]
                     )
-                    if point is not None:
-                        self._constraint_origin = point
+                )
+                if point is None:
+                    self._constraint_anchor = None
+                    self._constraint_origin = None
+                    self._constraint_zero = None
+                    return None
+                self._constraint_origin = point
 
         raw = self._constrained_raw_delta(pos)
         if raw is None:
@@ -2549,6 +2554,21 @@ class PreviewWidget(QtInteractor):
             return
         super().wheelEvent(event)
         self._refresh_grid_labels()
+
+    def render(self) -> None:  # type: ignore[override]  # QWidget.render overloads
+        '''Render the window, refreshing the gizmo's screen-fixed scale.
+
+        Overrides the pyvista ``BasePlotter.render`` entry point (the
+        QWidget ``render`` paint overloads are never used here). The gizmo
+        arrows are uniformly rescaled from the current camera on every
+        render, which covers all camera paths (orbit, pan, native zoom,
+        the first-fill fit) without extra observers. During drags the
+        gizmo is hidden, so this stays a no-op on hot move frames.
+        '''
+        gizmo = getattr(self, '_gizmo', None)
+        if gizmo is not None and gizmo.visible():
+            gizmo.update_view_scale(self)
+        super().render()
 
     def initializeGL(self) -> None:  # noqa: N802 - Qt naming
         '''GL context setup: restore the native wide-line rendering path.
