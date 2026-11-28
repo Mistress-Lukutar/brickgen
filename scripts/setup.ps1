@@ -5,17 +5,13 @@ Set-Location $root
 
 Write-Host "=== BrickGen setup ===" -ForegroundColor Cyan
 
-# --- Python check (py launcher, 3.11+) ---
-$python = $null
-foreach ($candidate in @('py -V:3.13', 'py -V:3.12', 'py -V:3.11')) {
-  $name, $ver = $candidate.Split(' ')
-  & $name $ver -c "1" 2>$null
-  if ($LASTEXITCODE -eq 0) { $python = $candidate; break }
-}
-if (-not $python) {
+# --- Python check (py launcher, minimum 3.11) ---
+$version = & py -3 -c "import sys; print('{}.{}'.format(*sys.version_info[:2])); sys.exit(0 if sys.version_info >= (3, 11) else 1)" 2>$null
+if ($LASTEXITCODE -ne 0) {
   Write-Error "Python 3.11+ not found via py launcher. Install Python first."
 }
-Write-Host "Using: $python"
+$python = 'py -3'
+Write-Host "Using: $python (Python $version)"
 
 # --- venv ---
 if (-not (Test-Path "$root\.venv\Scripts\python.exe")) {
