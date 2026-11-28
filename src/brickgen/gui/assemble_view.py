@@ -82,6 +82,8 @@ class AssembleView(PreviewWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         '''Create the assemble viewport (empty scene, floor grid).'''
         super().__init__(parent=parent)
+        # Top-right navigation view cube: orthographic face views (CAD-style).
+        self.enable_view_cube()
         self._snap_parts = True
         # Supports query: window callback returning the world footprints of
         # the placed pieces, excluding the given piece uids.
@@ -1121,6 +1123,9 @@ class AssembleView(PreviewWidget):
         '''Ghost mode: LMB drops, RMB cancels, MMB keeps the camera moves.'''
         pos = event.position().toPoint()
         button = event.button()
+        if not self._grabbing and self._view_cube_press(event):
+            event.accept()
+            return
         if self._placing:
             self.setFocus()
             if button == Qt.MouseButton.LeftButton:
@@ -1143,6 +1148,9 @@ class AssembleView(PreviewWidget):
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt naming
         '''Ghost mode: camera moves, else the ghost follows the cursor.'''
         pos = event.position().toPoint()
+        if self._view_cube_move(pos):
+            event.accept()
+            return
         if self._placing:
             if self._orbiting:
                 self._orbit_camera(
@@ -1153,6 +1161,7 @@ class AssembleView(PreviewWidget):
                 self._pan_camera(self._last_mouse, pos)
                 self._last_mouse = pos
             else:
+                self._view_cube_hover(pos)
                 self._update_ghost(pos)
             event.accept()
             return
@@ -1160,6 +1169,9 @@ class AssembleView(PreviewWidget):
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt naming
         '''Ghost mode: release the camera-move buttons, swallow the rest.'''
+        if self._view_cube_release(event):
+            event.accept()
+            return
         if self._placing:
             if event.button() == Qt.MouseButton.MiddleButton:
                 self._orbiting = False

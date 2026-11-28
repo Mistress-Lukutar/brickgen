@@ -32,6 +32,7 @@ from pyvistaqt import QtInteractor
 from brickgen.core.models import BlockSettings
 from brickgen.gui.keys import event_key
 from brickgen.gui.move_gizmo import MoveGizmo
+from brickgen.gui.view_cube import ViewCube
 
 logger = logging.getLogger(__name__)
 
@@ -676,6 +677,14 @@ class PreviewWidget(QtInteractor):
         # selection center (overlay renderer + screen-space axis capture).
         self._gizmo_enabled = False
         self._gizmo: MoveGizmo | None = None
+        # Top-right navigation view cube (per-tab: enabled via
+        # enable_view_cube, e.g. the assemble tab). A press on the cube
+        # field becomes either a face click (ortho view) or a scene orbit.
+        self._view_cube: ViewCube | None = None
+        self._view_cube_pressed = False
+        self._view_cube_orbit = False
+        self._view_cube_press_pos = QPoint()
+        self._view_cube_last = QPoint()
         # Axis-lock state (X/Y/Z lock movement to a single axis or plane).
         self._axis_lock: str | None = None
         self._axis_plane = False
@@ -2371,6 +2380,102 @@ class PreviewWidget(QtInteractor):
             if pd is not None:
                 pd.points = self._label_point(index).reshape(1, 3)
 
+    # ------------------------------------------------------ view cube overlay
+    def enable_view_cube(self) -> None:
+        '''Show the top-right navigation view cube (colored ±X/±Y/±Z faces).
+
+        The cube mirrors the scene orientation; a click on a face snaps the
+        camera to an orthographic view along that face's axis (see
+        :meth:`set_axis_view`) and a drag inside the cube square orbits the
+        whole scene. Built once, repeated calls only re-show it.
+        '''
+        if self._view_cube is None:
+            self._view_cube = ViewCube()
+            self._view_cube.attach(self)
+        self._view_cube.set_visible(True)
+        self._view_cube.sync(self)
+
+    def _view_cube_press(self, event: QMouseEvent) -> bool:
+        '''LMB press inside the cube square; True when consumed.
+
+        The press is only armed: the release decides between the face-click
+        view snap (:meth:`_view_cube_release`) and the drag orbit
+        (:meth:`_view_cube_move`).
+        '''
+        cube = self._view_cube
+        if cube is None or not cube.visible():
+            return False
+        if event.button() != Qt.MouseButton.LeftButton:
+            return False
+        pos = event.position().toPoint()
+        if not cube.contains(self, pos):
+            return False
+        self._view_cube_pressed = True
+        self._view_cube_orbit = False
+        self._view_cube_press_pos = QPoint(pos)
+        self._view_cube_last = QPoint(pos)
+        return True
+
+    def _view_cube_move(self, pos: QPoint) -> bool:
+        '''Route moves while a cube press is armed; True when consumed.
+
+        A drag past the rubber-band threshold turns the press into a
+        turntable orbit of the whole scene (identical to the MMB orbit);
+        before that threshold the hovered face keeps its highlight.
+        '''
+        if not self._view_cube_pressed:
+            return False
+        if self._grabbing:
+            # A G-grab started mid-press owns the cursor from here on.
+            self._view_cube_pressed = False
+            self._view_cube_orbit = False
+            return False
+        cube = self._view_cube
+        if cube is None:  # pragma: no cover - cube detached mid-press
+            self._view_cube_pressed = False
+            self._view_cube_orbit = False
+            return False
+        if not self._view_cube_orbit:
+            if (
+                pos - self._view_cube_press_pos
+            ).manhattanLength() <= RUBBER_BAND_THRESHOLD_PX:
+                self._view_cube_hover(pos)
+                return True
+            self._view_cube_orbit = True
+            cube.clear_hover()
+        self._orbit_camera(
+            pos.x() - self._view_cube_last.x(), pos.y() - self._view_cube_last.y()
+        )
+        self._view_cube_last = QPoint(pos)
+        return True
+
+    def _view_cube_release(self, event: QMouseEvent) -> bool:
+        '''Finish a cube-field press; True when the release is consumed.
+
+        A release without a real drag applies the ortho view of the face
+        under the cursor; an orbiting drag just ends. Either way the release
+        never reaches the scene beneath the cube field.
+        '''
+        if not self._view_cube_pressed:
+            return False
+        self._view_cube_pressed = False
+        orbiting = self._view_cube_orbit
+        self._view_cube_orbit = False
+        if self._grabbing:
+            return False  # a G-grab took over: let its release logic run
+        if not orbiting:
+            cube = self._view_cube
+            if cube is not None:
+                cube.on_press(self, event.position().toPoint())
+        return True
+
+    def _view_cube_hover(self, pos: QPoint) -> bool:
+        '''Hover-highlight the cube face under *pos*; True on change.'''
+        cube = self._view_cube
+        if cube is None or not cube.visible():
+            return False
+        return cube.on_hover(self, pos)
+
     # ------------------------------------------------ scene input (Qt events)
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt naming
         '''LMB picks up a block or arms the frame, MMB orbits, Shift+MMB pans.
@@ -2395,6 +2500,9 @@ class PreviewWidget(QtInteractor):
             return
         if self._grabbing:
             event.accept()  # a move drag is already running on the LMB
+            return
+        if self._view_cube_press(event):
+            event.accept()
             return
         if button == Qt.MouseButton.LeftButton:
             # Grab an axis arrow to start an axis-constrained move of the
@@ -2449,6 +2557,9 @@ class PreviewWidget(QtInteractor):
         '''Route moves to the grab/drag, the rubber band, the camera orbit
         or the pan.'''
         pos = event.position().toPoint()
+        if self._view_cube_move(pos):
+            event.accept()
+            return
         if self._grabbing:
             self._update_grab(pos)
             event.accept()
@@ -2477,11 +2588,16 @@ class PreviewWidget(QtInteractor):
             self._last_mouse = pos
             event.accept()
             return
+        if self._view_cube_hover(pos):
+            self.render()
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt naming
         '''Finish the move drag, the rubber band, or apply the click.'''
         button = event.button()
+        if self._view_cube_release(event):
+            event.accept()
+            return
         if self._grabbing and not self._grab_keyboard:
             if button == Qt.MouseButton.LeftButton:
                 self._finish_move_drag(event)
@@ -2562,12 +2678,16 @@ class PreviewWidget(QtInteractor):
         QWidget ``render`` paint overloads are never used here). The gizmo
         arrows are uniformly rescaled from the current camera on every
         render, which covers all camera paths (orbit, pan, native zoom,
-        the first-fill fit) without extra observers. During drags the
-        gizmo is hidden, so this stays a no-op on hot move frames.
+        the first-fill fit) without extra observers. The view cube mirrors
+        the main camera orientation the same way. During drags the gizmo
+        is hidden, so both refreshes stay no-ops on hot move frames.
         '''
         gizmo = getattr(self, '_gizmo', None)
         if gizmo is not None and gizmo.visible():
             gizmo.update_view_scale(self)
+        cube = getattr(self, '_view_cube', None)
+        if cube is not None and cube.visible():
+            cube.sync(self)
         super().render()
 
     def initializeGL(self) -> None:  # noqa: N802 - Qt naming
@@ -2666,6 +2786,40 @@ class PreviewWidget(QtInteractor):
         camera.SetPosition(*(position + delta))
         camera.SetFocalPoint(*(focal + delta))
         renderer.ResetCameraClippingRange()
+        self.render()
+        self._refresh_grid_labels()
+
+    def set_axis_view(self, axis: str, positive: bool) -> None:
+        '''Snap the camera to an orthographic view along a world axis.
+
+        Enables parallel projection (preserving the apparent zoom at the
+        focal distance on the first switch) and looks straight at the focal
+        point from the requested side: view up is +Y for top/bottom views
+        and +Z for the side views. The zoom level (parallel scale) is kept,
+        so switching views never reframes the scene.
+
+        Args:
+            axis: 'x', 'y' or 'z'.
+            positive: True to look from the positive side of the axis.
+        '''
+        normal = AXIS_VECTORS[axis]
+        if not positive:
+            normal = -normal
+        camera = self.renderer.GetActiveCamera()
+        focal = np.asarray(camera.GetFocalPoint(), dtype=np.float64)
+        position = np.asarray(camera.GetPosition(), dtype=np.float64)
+        distance = max(float(np.linalg.norm(position - focal)), 1e-9)
+        if not camera.GetParallelProjection():
+            # Ortho half-height matching the perspective half-height at the
+            # focal plane: the projection switch never changes the zoom.
+            scale = distance * math.tan(math.radians(camera.GetViewAngle() * 0.5))
+            camera.SetParallelProjection(True)
+            camera.SetParallelScale(scale)
+        camera.SetPosition(*(focal + normal * distance))
+        camera.SetFocalPoint(*focal)
+        up = AXIS_VECTORS['y'] if axis == 'z' else AXIS_VECTORS['z']
+        camera.SetViewUp(*up)
+        self.renderer.ResetCameraClippingRange()
         self.render()
         self._refresh_grid_labels()
 
