@@ -1215,4 +1215,6 @@ class AssembleView(PreviewWidget):
             self.delete_requested.emit()
             event.accept()
             return
+        # The base keyPressEvent consumes every unhandled key: nothing may
+        # reach the VTK interactor, whose hotkeys hijack the camera.
         super().keyPressEvent(event)

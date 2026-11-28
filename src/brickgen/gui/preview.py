@@ -2507,8 +2507,12 @@ class PreviewWidget(QtInteractor):
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt naming
         '''G starts the grab move; Enter confirms and Esc cancels an active
         move. X/Y/Z lock movement to a single axis (or Shift+X/Y/Z for plane
-        constraint) during a move drag. Every other key falls through to the
-        VTK interactor.'''
+        constraint) during a move drag. Every other key is consumed here and
+        must never reach the native VTK interactor: its hotkeys hijack the
+        view behind the app's back (F/f fly-to drifts the view up and rolls
+        the horizon, R resets the framing, V snaps to isometric, W/s toggle
+        wireframe/surface, Q/E exit, C arms cell picking, +/- point size).
+        '''
         key = event_key(event)
         if self._grabbing:
             lock_map: dict[int, str] = {
@@ -2534,7 +2538,9 @@ class PreviewWidget(QtInteractor):
             self.start_grab()
             event.accept()
             return
-        super().keyPressEvent(event)
+        # Consume everything else: forwarding keys to the VTK interactor lets
+        # its own hotkeys move the camera (see the docstring above).
+        event.accept()
 
     def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802 - Qt naming
         '''Zoom natively (except during a move).'''
