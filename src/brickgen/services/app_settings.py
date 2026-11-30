@@ -15,6 +15,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
 
+from brickgen.services.ai.settings_models import AiSettings
 from brickgen.services.export_service import SUPPORTED_FORMATS
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,8 @@ class AppSettings(BaseModel):
             edit history shared by the planning and placement tabs.
         recent_projects: Absolute paths of recently opened/saved project
             files, newest first (start screen and File > Open Recent).
+        ai: AI chat/agent preferences (providers, keys, active model);
+            see ``services.ai.settings_models``.
     '''
 
     preview_tolerance: float = Field(default=0.15, gt=0, le=1.0)
@@ -49,6 +52,7 @@ class AppSettings(BaseModel):
     default_format: str = "STEP"
     undo_depth: int = Field(default=50, ge=1, le=500)
     recent_projects: list[str] = Field(default_factory=list)
+    ai: AiSettings = Field(default_factory=AiSettings)
 
     # validate_assignment keeps recent_projects deduped/capped on direct
     # field writes (e.g. _add_recent_project in the GUI), not just on load.

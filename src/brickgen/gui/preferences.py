@@ -1,6 +1,6 @@
 '''
 File:   preferences.py
-Brief:  Modal preferences dialog: precisions and default export format.
+Brief:  Modal preferences dialog: General and AI pages with search.
 Author: Mistress-Lukutar
 Date:   2026-11-25
 Version: v1.0.0
@@ -18,13 +18,18 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
+    QLineEdit,
+    QListWidget,
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from brickgen.core.exceptions import BrickGenError
+from brickgen.gui.ai.preferences_ai import AiSettingsPage
 from brickgen.services.app_settings import AppSettings
 from brickgen.services.export_service import SUPPORTED_FORMATS
 from brickgen.services.fileassoc import (
@@ -34,12 +39,28 @@ from brickgen.services.fileassoc import (
     is_associated,
 )
 
+# Searchable text of the General rows (label + common synonyms), paired
+# with the field widget the row shows.
+_GENERAL_ROW_TEXTS = {
+    "preview_tol": "preview precision mesh tolerance mm",
+    "export_tol": "export mesh tolerance mm",
+    "preview_ang": "preview angular tolerance rad",
+    "export_ang": "export angular tolerance rad",
+    "format": "default export format step stl",
+    "undo": "undo depth steps history",
+    "assoc": "file association bgp associate windows explorer",
+}
+
 
 class PreferencesDialog(QDialog):
-    '''Modal editor for application preferences (AppSettings).'''
+    '''Modal editor for application preferences (AppSettings).
+
+    Two pages (General, AI) switched via the left sidebar list; the search
+    field above it filters the visible rows across pages.
+    '''
 
     def __init__(self, settings: AppSettings, parent=None) -> None:
-        '''Build the form from current preferences.
+        '''Build the two pages from current preferences.
 
         Args:
             settings: Current application settings.
@@ -47,52 +68,110 @@ class PreferencesDialog(QDialog):
         '''
         super().__init__(parent)
         self.setWindowTitle("Preferences")
-        self.setMinimumWidth(380)
+        self.setMinimumSize(840, 560)
+        self._settings = settings
+        # (key, label widget, field widget) registry for the search filter,
+        # filled by _build_general_page.
+        self._general_rows: list[tuple[str, QWidget | None, QWidget]] = []
 
-        layout = QVBoxLayout(self)
+        root = QVBoxLayout(self)
+
+        content = QHBoxLayout()
+        root.addLayout(content, 1)
+
+        # --- Left sidebar: search + page list --------------------------
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        self._search = QLineEdit()
+        self._search.setPlaceholderText("Search settings")
+        self._search.setClearButtonEnabled(True)
+        self._search.textChanged.connect(self._on_search)
+        left_layout.addWidget(self._search)
+        self._nav = QListWidget()
+        self._nav.addItem("General")
+        self._nav.addItem("AI")
+        left_layout.addWidget(self._nav, 1)
+        left.setMinimumWidth(170)
+        content.addWidget(left)
+
+        # --- Right: stacked pages --------------------------------------
+        self._stack = QStackedWidget()
+        self._stack.addWidget(self._build_general_page())
+        self._ai_page = AiSettingsPage(settings.ai)
+        self._stack.addWidget(self._ai_page)
+        content.addWidget(self._stack, 1)
+
+        self._nav.currentRowChanged.connect(self._stack.setCurrentIndex)
+        self._nav.setCurrentRow(0)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+    # ------------------------------------------------------------ building
+
+    def _build_general_page(self) -> QWidget:
+        '''Build the classic General page (precisions, format, undo).'''
+        page = QWidget()
+        layout = QVBoxLayout(page)
         form = QFormLayout()
 
         self._preview_tol = QDoubleSpinBox()
         self._preview_tol.setRange(0.01, 1.0)
         self._preview_tol.setSingleStep(0.01)
         self._preview_tol.setDecimals(3)
-        self._preview_tol.setValue(settings.preview_tolerance)
-        form.addRow("Preview precision (mesh), mm", self._preview_tol)
+        self._preview_tol.setValue(self._settings.preview_tolerance)
+        self._add_general_row(
+            form, "Preview precision (mesh), mm", "preview_tol", self._preview_tol
+        )
 
         self._export_tol = QDoubleSpinBox()
         self._export_tol.setRange(0.01, 1.0)
         self._export_tol.setSingleStep(0.01)
         self._export_tol.setDecimals(3)
-        self._export_tol.setValue(settings.export_tolerance)
-        form.addRow("Export mesh tolerance, mm", self._export_tol)
+        self._export_tol.setValue(self._settings.export_tolerance)
+        self._add_general_row(
+            form, "Export mesh tolerance, mm", "export_tol", self._export_tol
+        )
 
         self._preview_ang = QDoubleSpinBox()
         self._preview_ang.setRange(0.01, 1.0)
         self._preview_ang.setSingleStep(0.01)
         self._preview_ang.setDecimals(3)
-        self._preview_ang.setValue(settings.preview_angular_tolerance)
-        form.addRow("Preview angular tolerance, rad", self._preview_ang)
+        self._preview_ang.setValue(self._settings.preview_angular_tolerance)
+        self._add_general_row(
+            form,
+            "Preview angular tolerance, rad",
+            "preview_ang",
+            self._preview_ang,
+        )
 
         self._export_ang = QDoubleSpinBox()
         self._export_ang.setRange(0.01, 1.0)
         self._export_ang.setSingleStep(0.01)
         self._export_ang.setDecimals(3)
-        self._export_ang.setValue(settings.export_angular_tolerance)
-        form.addRow("Export angular tolerance, rad", self._export_ang)
+        self._export_ang.setValue(self._settings.export_angular_tolerance)
+        self._add_general_row(
+            form, "Export angular tolerance, rad", "export_ang", self._export_ang
+        )
 
         self._format = QComboBox()
         self._format.addItems(list(SUPPORTED_FORMATS))
-        self._format.setCurrentText(settings.default_format)
-        form.addRow("Default export format", self._format)
+        self._format.setCurrentText(self._settings.default_format)
+        self._add_general_row(form, "Default export format", "format", self._format)
 
         self._undo_depth = QSpinBox()
         self._undo_depth.setRange(1, 500)
         self._undo_depth.setSingleStep(10)
-        self._undo_depth.setValue(settings.undo_depth)
+        self._undo_depth.setValue(self._settings.undo_depth)
         self._undo_depth.setToolTip(
             "How many edit steps the shared Ctrl+Z / Ctrl+Y history keeps."
         )
-        form.addRow("Undo depth (steps)", self._undo_depth)
+        self._add_general_row(form, "Undo depth (steps)", "undo", self._undo_depth)
 
         layout.addLayout(form)
 
@@ -103,9 +182,7 @@ class PreferencesDialog(QDialog):
         self._update_assoc_button_text()
         if sys.platform != "win32":
             self._assoc_btn.setEnabled(False)
-            self._assoc_btn.setToolTip(
-                "File association is only available on Windows."
-            )
+            self._assoc_btn.setToolTip("File association is only available on Windows.")
         else:
             self._assoc_btn.setToolTip(
                 "Register .bgp files to open with BrickGen.\n"
@@ -126,19 +203,53 @@ class PreferencesDialog(QDialog):
         hbox.addStretch(1)
         hbox.addWidget(self._assoc_btn)
         layout.addLayout(hbox)
+        self._general_rows.append((_GENERAL_ROW_TEXTS["assoc"], None, self._assoc_btn))
+        layout.addStretch(1)
+        return page
 
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+    def _add_general_row(
+        self, form: QFormLayout, label_text: str, key: str, widget: QWidget
+    ) -> None:
+        '''Add a form row and register it for the search filter.'''
+        form.addRow(label_text, widget)
+        self._general_rows.append(
+            (_GENERAL_ROW_TEXTS[key], form.labelForField(widget), widget)
         )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+
+    # ------------------------------------------------------------- search
+
+    def _on_search(self, text: str) -> None:
+        '''Filter rows on both pages; jump to a matching page.'''
+        query = text.strip().lower()
+        if not query:
+            for _key, label, widget in self._general_rows:
+                if label is not None:
+                    label.setVisible(True)
+                widget.setVisible(True)
+            self._ai_page.apply_filter("")
+            return
+        general_match = False
+        for key, label, widget in self._general_rows:
+            visible = query in _GENERAL_ROW_TEXTS.get(key, key)
+            if label is not None:
+                label.setVisible(visible)
+            widget.setVisible(visible)
+            general_match = general_match or visible
+        ai_match = self._ai_page.apply_filter(query)
+        if general_match and not ai_match:
+            self._nav.setCurrentRow(0)
+        elif ai_match and not general_match:
+            self._nav.setCurrentRow(1)
+
+    # -------------------------------------------------------------- values
 
     def get_settings(self) -> AppSettings | None:
-        '''Collect the form into AppSettings.
+        '''Collect both pages into AppSettings.
 
         Returns:
             Validated settings, or None (with a warning box) when invalid.
+            ``recent_projects`` and ``ai.chat_enabled`` pass through from
+            the current settings — they are owned elsewhere.
         '''
         values = {
             "preview_tolerance": self._preview_tol.value(),
@@ -147,6 +258,8 @@ class PreferencesDialog(QDialog):
             "export_angular_tolerance": self._export_ang.value(),
             "default_format": self._format.currentText(),
             "undo_depth": self._undo_depth.value(),
+            "recent_projects": self._settings.recent_projects,
+            "ai": self._ai_page.get_values(),
         }
         try:
             return AppSettings.model_validate(values)
@@ -166,9 +279,7 @@ class PreferencesDialog(QDialog):
                 f"Associated: {ASSOC_EXTENSION} opens with BrickGen \u2713"
             )
         else:
-            self._assoc_btn.setText(
-                f"Associate {ASSOC_EXTENSION} with BrickGen"
-            )
+            self._assoc_btn.setText(f"Associate {ASSOC_EXTENSION} with BrickGen")
 
     def _on_associate_clicked(self) -> None:
         '''Toggle the .bgp file association after user confirmation.'''
