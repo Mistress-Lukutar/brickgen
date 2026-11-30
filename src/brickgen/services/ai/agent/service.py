@@ -440,6 +440,7 @@ class AgentService:
             )
 
             image_keys: list[str] = []
+            event_images: list[tuple[str, str]] = []
             tool = self.registry.get(call.name)
             if tool is None:
                 content = f"unknown tool: {call.name}"
@@ -496,6 +497,9 @@ class AgentService:
                     )
                 else:
                     is_error = False
+                # Event copies for the chat panel regardless of vision:
+                # the user sees the screenshot even when the model cannot.
+                event_images = [(image.mime_type, image.data_b64) for image in images]
                 if images and self._vision_enabled:
                     self._turn_images[(conversation.id, call.call_id)] = {
                         f"img{i}": (image.mime_type, image.data_b64)
@@ -531,6 +535,7 @@ class AgentService:
                     "name": call.name,
                     "content": content,
                     "is_error": is_error,
+                    "images": event_images,
                 },
             )
         return

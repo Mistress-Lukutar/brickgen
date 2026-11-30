@@ -121,6 +121,7 @@ class AgentBridge(QObject):
         self._seq = 0
         self._lock = threading.Lock()
         self._pending: dict[int, tuple[threading.Event, dict]] = {}
+        self._suspended = False
         self.call_requested.connect(self._dispatch, Qt.ConnectionType.QueuedConnection)
 
     # ---------------------------------------------------------- dispatch
@@ -143,6 +144,10 @@ class AgentBridge(QObject):
             seq = self._seq
             event = threading.Event()
             self._pending[seq] = (event, {})
+        if self._suspended:
+            with self._lock:
+                self._pending.pop(seq, None)
+            raise RuntimeError("agent bridge is suspended")
         self.call_requested.emit(seq, method, kwargs)
         if not event.wait(timeout=_CALL_TIMEOUT_S):
             with self._lock:
@@ -151,6 +156,14 @@ class AgentBridge(QObject):
         with self._lock:
             box = self._pending.pop(seq, (None, {}))[1]
         return box
+
+    def set_suspended(self, suspended: bool) -> None:
+        '''Reject agent calls while the chat/project state is being swapped.
+
+        A stopping turn can still have one call in flight; without this
+        guard that call would execute against the NEW project state.
+        '''
+        self._suspended = suspended
 
     @Slot(int, str, object)
     def _dispatch(self, seq: int, method: str, kwargs: dict) -> None:
@@ -163,6 +176,11 @@ class AgentBridge(QObject):
         if entry is None:
             return
         event, box = entry
+        if self._suspended:
+            box.clear()
+            box["error"] = "agent bridge is suspended"
+            event.set()
+            return
         handler = getattr(self, f"_do_{method}", None)
         try:
             if handler is None:

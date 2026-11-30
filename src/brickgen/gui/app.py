@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Iterable
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Optional, cast
 
 import pyvista as pv
 from PySide6.QtCore import Qt, QTimer
@@ -74,6 +74,7 @@ from brickgen.core.project import (
     Project,
 )
 from brickgen.gui.ai.bridge import AgentBridge
+from brickgen.gui.ai.chat_panel import ChatPanel
 from brickgen.gui.ai.engine import ChatEngine
 from brickgen.gui.assemble_panel import AssemblePanel
 from brickgen.gui.assemble_view import AssembleView
@@ -96,7 +97,7 @@ from brickgen.gui.preview import (
 from brickgen.gui.start_dialog import StartDialog
 from brickgen.services.ai.agent.service import AgentService, TurnParams
 from brickgen.services.ai.agent.tools import build_registry
-from brickgen.services.ai.chat_models import ChatBook
+from brickgen.services.ai.chat_models import ChatBook, from_container, to_container
 from brickgen.services.ai.llm.reasoning import effective_ui
 from brickgen.services.ai.llm.types import AiProtocol, Endpoint
 from brickgen.services.ai.settings_models import default_base_url
@@ -125,7 +126,7 @@ from brickgen.services.placement_service import (
 )
 from brickgen.services.preview_render import render_scene_png
 from brickgen.services.print_export import collect_all_beds, collect_world_entries
-from brickgen.services.project_io import load_project, save_project
+from brickgen.services.project_io import load_chats, load_project, save_project
 from brickgen.services.template_library import Template
 
 logger = logging.getLogger(__name__)
@@ -281,7 +282,12 @@ class MainWindow(QMainWindow):
         self._placement_view = PlacementView()
         self._tabs.addTab(self._placement_view, "Print placement")
 
-        splitter.addWidget(self._sidebar_stack)
+        # AI chat is its own sidebar tab beside the whole per-tab stack.
+        self._chat_panel = ChatPanel()
+        self._sidebar_tabs = QTabWidget()
+        self._sidebar_tabs.addTab(self._sidebar_stack, 'Parameters')
+        self._sidebar_tabs.addTab(self._chat_panel, 'AI Chat')
+        splitter.addWidget(self._sidebar_tabs)
         splitter.addWidget(self._tabs)
         # Right panel stack: page 0 = template library (planning), page 1 =
         # planned parts (assemble), page 2 = export panel (placement).
@@ -342,9 +348,28 @@ class MainWindow(QMainWindow):
         # Project-bound chat history (not part of Project: undo snapshots
         # must never copy it).  Filled by _load_project_path / _write_project.
         self._chats = ChatBook()
+        # (request_id, approved, always) decided while the paused turn was
+        # still winding down; submitted by _on_agent_turn_finished.
+        self._deferred_confirm: Optional[tuple[str, bool, bool]] = None
+        self._chat_panel.set_book(self._chats)
+        self._chat_panel.send_requested.connect(self._on_chat_send)
+        self._chat_panel.stop_requested.connect(self._agent_engine.stop)
+        self._chat_panel.edit_requested.connect(self._on_chat_edit)
+        self._chat_panel.retry_requested.connect(self._on_chat_retry)
+        self._chat_panel.version_selected.connect(self._on_chat_version)
+        self._chat_panel.conversation_switched.connect(
+            lambda _cid: self._chat_panel.refresh()
+        )
+        self._chat_panel.conversation_created.connect(self._on_chat_created)
+        self._chat_panel.conversation_deleted.connect(self._on_chat_deleted)
+        self._chat_panel.confirm_resolved.connect(self._on_chat_confirm)
+        self._agent_engine.event_received.connect(self._on_agent_event)
+        self._agent_engine.busy_changed.connect(self._chat_panel.set_busy)
+        self._agent_engine.turn_finished.connect(self._on_agent_turn_finished)
 
         self._booting = False
         self._mark_clean()  # fresh start: an untouched project is clean
+        self._apply_chat_visibility()
 
     # ------------------------------------------------------------------ agent
 
@@ -381,6 +406,169 @@ class MainWindow(QMainWindow):
             reasoning=ai.reasoning_effort,
             vision=bool(model.supports_vision) if model else False,
         )
+
+    # ------- ai chat
+
+    def _apply_chat_visibility(self) -> None:
+        '''Show/hide the AI Chat sidebar tab from app settings.'''
+        enabled = self._app_settings.ai.chat_enabled
+        self._sidebar_tabs.setTabVisible(1, enabled)
+        self._sidebar_tabs.tabBar().setVisible(enabled)
+
+    def _on_toggle_ai_chat(self, checked: bool) -> None:
+        '''View-menu checkbox: persist and apply the chat tab visibility.'''
+        self._app_settings.ai.chat_enabled = bool(checked)
+        save_app_settings(self._app_settings)
+        self._apply_chat_visibility()
+
+    def _set_chats(self, book: ChatBook) -> None:
+        '''Swap the project-bound chat book (stop the running turn first).
+
+        The bridge is suspended while swapping so an in-flight tool call from
+        the dying turn cannot land on the new chat/project state.
+        '''
+        self._agent_bridge.set_suspended(True)
+        self._agent_engine.stop()
+        self._chats = book
+        self._chat_panel.set_book(book)
+        self._agent_bridge.set_suspended(False)
+
+    def _on_chat_send(self, text: str) -> None:
+        params = self._agent_turn_params()
+        if params is None:
+            self._chat_panel.show_error(
+                'Configure a provider and model in Preferences > AI first.'
+            )
+            return
+        conv_id = self._chat_panel.current_conversation_id()
+        if conv_id is None:
+            conv_id = self._chats.create_conversation().id
+            self._chat_panel.set_book(self._chats)
+        self._chat_panel.stream_reset()
+        self._agent_engine.run_turn(self._chats, conv_id, text, params)
+
+    def _on_chat_edit(self, message_id: str, text: str) -> None:
+        self._chat_branch_turn(message_id, text)
+
+    def _on_chat_retry(self, message_id: str) -> None:
+        conv = self._chats.conversation(self._chat_panel.current_conversation_id())
+        msg = conv.message(message_id) if conv is not None else None
+        if msg is None:
+            return
+        original = next(
+            (p.get('text', '') for p in msg.parts if p.get('type') == 'text'), ''
+        )
+        self._chat_branch_turn(message_id, original)
+
+    def _chat_branch_turn(self, message_id: str, text: str) -> None:
+        '''Resend an existing user message as a new sibling version.'''
+        params = self._agent_turn_params()
+        if params is None:
+            self._chat_panel.show_error(
+                'Configure a provider and model in Preferences > AI first.'
+            )
+            return
+        conv_id = self._chat_panel.current_conversation_id()
+        if conv_id is None:
+            return
+        self._chat_panel.stream_reset()
+        self._agent_engine.run_turn(
+            self._chats, conv_id, text, params, edit_of_message_id=message_id
+        )
+
+    def _on_chat_version(self, message_id: str) -> None:
+        conv = self._chats.conversation(self._chat_panel.current_conversation_id())
+        if conv is not None and conv.set_active_leaf(message_id):
+            self._chat_panel.refresh()
+
+    def _on_chat_created(self) -> None:
+        self._chats.create_conversation()
+        self._chat_panel.set_book(self._chats)
+
+    def _on_chat_deleted(self, conversation_id: str) -> None:
+        # Same suspension discipline as _set_chats: a call already in
+        # flight from the dying turn must not execute mid-swap.
+        self._agent_bridge.set_suspended(True)
+        self._agent_engine.stop()
+        self._chats.delete_conversation(conversation_id)
+        if not self._chats.conversations:
+            self._chats.create_conversation()
+        self._chat_panel.set_book(self._chats)
+        self._agent_bridge.set_suspended(False)
+
+    def _on_chat_confirm(self, request_id: str, approved: bool, always: bool) -> None:
+        if self._agent_engine.busy:
+            # The paused turn's worker cleanup may still be in flight; a
+            # resume submitted now would hit the engine's busy guard and
+            # vanish.  Hold the decision until the engine reports idle.
+            self._deferred_confirm = (request_id, approved, always)
+            return
+        self._resume_confirm(request_id, approved, always)
+
+    def _resume_confirm(self, request_id: str, approved: bool, always: bool) -> None:
+        params = self._agent_turn_params()
+        if params is None:
+            self._chat_panel.show_error(
+                'No provider configured; the turn cannot continue.'
+            )
+            return
+        conv_id = self._chat_panel.current_conversation_id()
+        if conv_id is None:
+            return
+        self._agent_engine.resume_confirm(
+            self._chats,
+            conv_id,
+            request_id,
+            params,
+            approved,
+            always_allow=always,
+        )
+
+    def _on_agent_event(self, name: str, payload: object) -> None:
+        '''Route one agent-loop event into the chat panel.'''
+        data = payload if isinstance(payload, dict) else {}
+        if name == 'token':
+            self._chat_panel.stream_token(str(data.get('text', '')))
+        elif name == 'reasoning':
+            self._chat_panel.stream_reasoning(str(data.get('text', '')))
+        elif name == 'tool_start':
+            self._chat_panel.stream_tool_start(
+                str(data.get('call_id', '')),
+                str(data.get('name', '')),
+                data.get('arguments', {}),
+            )
+        elif name == 'tool_result':
+            self._chat_panel.stream_tool_result(
+                str(data.get('call_id', '')),
+                str(data.get('name', '')),
+                str(data.get('content', '')),
+                bool(data.get('is_error', False)),
+                list(data.get('images', [])),
+            )
+        elif name == 'tool_confirm':
+            self._chat_panel.show_confirm(data)
+        elif name == 'turn_done':
+            self._chat_panel.stream_end()
+            self._chat_panel.refresh()
+        elif name == 'error':
+            self._chat_panel.show_error(str(data.get('message', 'unknown agent error')))
+            self._chat_panel.stream_end()
+            self._chat_panel.refresh()
+
+    def _on_agent_turn_finished(self, status: str) -> None:
+        '''Busy flag off; a stopped turn leaves the live bubble behind.
+
+        A decision made while the paused turn was still cleaning up is
+        submitted here, once the engine is guaranteed idle.
+        '''
+        self._chat_panel.set_busy(False)
+        if status == 'stopped':
+            self._chat_panel.stream_end()
+            self._chat_panel.refresh()
+        deferred = self._deferred_confirm
+        if deferred is not None:
+            self._deferred_confirm = None
+            self._resume_confirm(*deferred)
 
     # ------------------------------------------------------------------ tabs
 
@@ -612,6 +800,12 @@ class MainWindow(QMainWindow):
         )
         self._act_show_gizmo.toggled.connect(self._on_view_gizmo)
         view_menu.addAction(self._act_show_gizmo)
+
+        self._act_ai_chat = QAction("AI &chat", self)
+        self._act_ai_chat.setCheckable(True)
+        self._act_ai_chat.setChecked(self._app_settings.ai.chat_enabled)
+        self._act_ai_chat.toggled.connect(self._on_toggle_ai_chat)
+        view_menu.addAction(self._act_ai_chat)
 
         grid_menu = self.menuBar().addMenu("&Grid")
         self._act_show_grid = QAction("Show &grid", self)
@@ -925,10 +1119,13 @@ class MainWindow(QMainWindow):
         '''Apply the final splitter sizes and re-layout the library cards.'''
         # The stack hosts both sidebar pages; the splitter slot must fit the
         # wider of the two or the hidden page's controls get clipped.
-        sidebar_w = max(
+        widths = [
             self._sidebar.minimumWidth(),
             self._placement_panel.minimumWidth(),
-        )
+        ]
+        if self._app_settings.ai.chat_enabled:
+            widths.append(self._chat_panel.minimumWidth())
+        sidebar_w = max(widths)
         self._sidebar_stack.setMinimumWidth(sidebar_w)
         # Same for the right-side stack (library / planned parts / export).
         right_w = max(
@@ -1162,6 +1359,7 @@ class MainWindow(QMainWindow):
         self._assemble_view.cancel_placement()
         self._mark_clean()
         self._reset_edit_history()
+        self._set_chats(ChatBook())
         self._syncing_ui = True
         try:
             self._apply_view_settings()
@@ -1234,6 +1432,7 @@ class MainWindow(QMainWindow):
             self._syncing_ui = False
         self._on_generate()
         self._add_recent_project(Path(path))
+        self._set_chats(from_container(load_chats(Path(path))))
         self._set_status(f"Project opened: {Path(path).name}")
         return True
 
@@ -1352,7 +1551,15 @@ class MainWindow(QMainWindow):
                 "Preview render failed; saving without thumbnail", exc_info=True
             )
         try:
-            save_project(self._project, Path(target), thumbnail_png=thumbnail)
+            chats_payload = (
+                to_container(self._chats) if self._chats.conversations else None
+            )
+            save_project(
+                self._project,
+                Path(target),
+                thumbnail_png=thumbnail,
+                chats=chats_payload,
+            )
         except BrickGenError as exc:
             QMessageBox.critical(self, "Save failed", str(exc))
             return False
@@ -2558,6 +2765,11 @@ class MainWindow(QMainWindow):
         finally:
             for action in actions:
                 action.blockSignals(False)
+        self._act_ai_chat.blockSignals(True)
+        try:
+            self._act_ai_chat.setChecked(self._app_settings.ai.chat_enabled)
+        finally:
+            self._act_ai_chat.blockSignals(False)
 
     def _on_grid_show(self, checked: bool) -> None:
         '''Toggle the floor grid on the active preview (stored per project).'''
