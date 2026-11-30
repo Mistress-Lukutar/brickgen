@@ -29,21 +29,29 @@ PROJECT_MIMETYPE = "application/x-brickgen-project"
 PROJECT_FILE_SUFFIX = ".bgp"
 PROJECT_JSON_ENTRY = "project.json"
 PROJECT_THUMBNAIL_ENTRY = "thumbnail.png"
+PROJECT_CHATS_ENTRY = "chats.json"
 
 
 def save_project(
-    project: Project, path: Path, thumbnail_png: bytes | None = None
+    project: Project,
+    path: Path,
+    thumbnail_png: bytes | None = None,
+    chats: dict | None = None,
 ) -> None:
     '''Serialize a project to a ZIP-container file.
 
     The container holds ``mimetype`` (stored), ``project.json`` (deflated),
-    and optionally ``thumbnail.png`` (stored).  Atomic write via a temp file
-    + ``os.replace``.
+    optionally ``thumbnail.png`` (stored), and optionally ``chats.json``
+    (deflated) — the project-bound AI chat history.  Atomic write via a
+    temp file + ``os.replace``.
 
     Args:
         project: The project to persist.
         path: Destination ``*.bgp`` path (parent directories are created).
         thumbnail_png: Optional PNG bytes; when truthy the entry is added.
+        chats: Optional chats container payload (see
+            ``services.ai.chat_models``). When ``None``, an existing
+            ``chats.json`` entry is preserved verbatim.
 
     Raises:
         ProjectIOError: If the file cannot be written or the ZIP fails.
@@ -63,6 +71,8 @@ def save_project(
         "view": project.view.model_dump(),
         "export": project.export.model_dump(),
     }
+    if chats is None:
+        chats = _read_chats_payload(path)
 
     tmp = path.with_name(path.name + ".tmp")
     try:
@@ -80,6 +90,12 @@ def save_project(
                     thumbnail_png,
                     compress_type=zipfile.ZIP_STORED,
                 )
+            if chats:
+                zf.writestr(
+                    PROJECT_CHATS_ENTRY,
+                    json.dumps(chats, ensure_ascii=False, separators=(",", ":")),
+                    compress_type=zipfile.ZIP_DEFLATED,
+                )
         os.replace(tmp, path)
     except BaseException as exc:  # noqa: BLE001 - clean up tmp on any failure
         if tmp.exists():
@@ -87,6 +103,23 @@ def save_project(
         raise ProjectIOError(f"Cannot write project to {path}: {exc}") from exc
 
     logger.info("Project saved to %s", path)
+
+
+def _read_chats_payload(path: Path) -> dict | None:
+    '''Read an existing ``chats.json`` payload from a container (best effort).
+
+    Used by ``save_project`` when the caller passes ``chats=None``: the
+    chat history must survive scene-only saves.  Any failure (missing
+    entry, unreadable file) yields ``None`` — chats are optional data.
+    '''
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if PROJECT_CHATS_ENTRY not in zf.namelist():
+                return None
+            payload = json.loads(zf.read(PROJECT_CHATS_ENTRY))
+    except (OSError, zipfile.BadZipFile, json.JSONDecodeError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def load_project(path: Path) -> Project:
@@ -228,3 +261,38 @@ def read_thumbnail(path: Path) -> bytes | None:
         raise ProjectIOError(f"{path} is not a valid ZIP file") from None
     except ProjectIOError:
         raise
+
+
+def load_chats(path: Path) -> dict | None:
+    '''Read the project-bound chat history from a BrickGen container.
+
+    Args:
+        path: Source ``*.bgp`` path.
+
+    Returns:
+        The raw ``chats.json`` payload (validated by the caller, see
+        ``services.ai.chat_models.from_container``), or ``None`` when the
+        container carries no chats entry.
+
+    Raises:
+        ProjectIOError: When the file is not a valid BrickGen container.
+    '''
+    path = path.expanduser().resolve()
+    try:
+        raw_bytes = path.read_bytes()
+    except OSError as exc:
+        raise ProjectIOError(f"Cannot read project file {path}: {exc}") from exc
+
+    if raw_bytes[:4] != b"PK\x03\x04":
+        return None  # legacy plain-JSON / non-container: no chats
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if PROJECT_CHATS_ENTRY not in zf.namelist():
+                return None
+            payload = json.loads(zf.read(PROJECT_CHATS_ENTRY))
+    except zipfile.BadZipFile:
+        raise ProjectIOError(f"{path} is not a valid ZIP file") from None
+    except json.JSONDecodeError as exc:
+        logger.warning("Chats entry in %s is not valid JSON: %s", path, exc)
+        return None
+    return payload if isinstance(payload, dict) else None
