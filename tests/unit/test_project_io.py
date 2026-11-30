@@ -2,8 +2,8 @@
 File:   test_project_io.py
 Brief:  Unit tests for ZIP-container project save/load (schema v1).
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations
@@ -134,6 +134,7 @@ def _build_minimal_payload() -> dict:
 
 # ------------------------------------------------------- container structure
 
+
 def test_container_namelist_no_thumbnail(tmp_path: Path) -> None:
     '''ZIP namelist must be ["mimetype", "project.json"] when no thumbnail.'''
     proj = _build_valid_project()
@@ -191,12 +192,9 @@ def test_container_project_json_compact_and_schema_placement(tmp_path: Path) -> 
     path = _save_to_bgp(proj, tmp_path)
     with zipfile.ZipFile(path, "r") as zf:
         raw = zf.read(PROJECT_JSON_ENTRY)
-        expected_start = (
-            b'{"schema":{"name":"brickgen-project","version":1}'
-        )
+        expected_start = b'{"schema":{"name":"brickgen-project","version":1}'
         assert raw.startswith(expected_start), (
-            f"project.json must be compact JSON with schema first; "
-            f"got: {raw[:80]}"
+            f"project.json must be compact JSON with schema first; got: {raw[:80]}"
         )
 
 
@@ -215,6 +213,7 @@ def test_container_project_json_parses_payload(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------- roundtrip equality
+
 
 def test_roundtrip_full_project(tmp_path: Path) -> None:
     '''A full project with blocks/print_layout/view/export/assemble must
@@ -271,6 +270,7 @@ def test_roundtrip_empty_project(tmp_path: Path) -> None:
 
 # ------------------------------------------------------- invalid-color rejection
 
+
 def test_invalid_color_rejected(tmp_path: Path) -> None:
     '''A container with an invalid block color must raise ProjectIOError.'''
     payload = {
@@ -292,6 +292,7 @@ def test_invalid_color_rejected(tmp_path: Path) -> None:
 
 # -------------------------------------------------------- missing-file rejection
 
+
 def test_missing_file_raises(tmp_path: Path) -> None:
     '''Loading a nonexistent file must raise ProjectIOError.'''
     with pytest.raises(ProjectIOError):
@@ -299,6 +300,7 @@ def test_missing_file_raises(tmp_path: Path) -> None:
 
 
 # ------------------------------------------------------- broken/foreign content
+
 
 def test_non_json_garbage_raises(tmp_path: Path) -> None:
     '''A plain file starting with non-JSON characters must raise.'''
@@ -426,6 +428,7 @@ def test_version_bool_raises(tmp_path: Path) -> None:
 
 # ------------------------------------------------------ legacy JSON rejection
 
+
 def test_legacy_plain_json_rejected(tmp_path: Path) -> None:
     '''A legacy plain-JSON file (schema v12 payload) must raise with "legacy".'''
     legacy_payload = {
@@ -457,6 +460,7 @@ def test_legacy_schemaless_preset_rejected(tmp_path: Path) -> None:
 
 
 # ------------------------------------------ invalid payload in valid container
+
 
 def test_invalid_payload_in_container_raises(tmp_path: Path) -> None:
     '''A valid container with an invalid block (bad color) must raise.'''
@@ -502,6 +506,7 @@ def test_invalid_nested_payload_raises(tmp_path: Path) -> None:
 
 # -------------------------------------------------------- atomic save
 
+
 def test_atomic_save_success_no_tmp(tmp_path: Path) -> None:
     '''A successful save must leave no *.tmp file next to the destination.'''
     proj = _build_valid_project()
@@ -529,6 +534,7 @@ def test_atomic_save_failure_no_tmp(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------- thumbnail tests
+
 
 def test_read_thumbnail_with_bytes(tmp_path: Path) -> None:
     '''Saving with thumbnail_png bytes must make read_thumbnail return them.'''
@@ -558,6 +564,7 @@ def test_read_thumbnail_legacy_json_raises(tmp_path: Path) -> None:
 
 
 # ----------------------------------------------- view/export/tools roundtrip
+
 
 def test_view_settings_roundtrip(tmp_path: Path) -> None:
     '''Custom per-project view settings survive save/load unchanged.'''
@@ -641,6 +648,7 @@ def test_print_layout_pieces_roundtrip(tmp_path: Path) -> None:
 
 
 # ------------------------------------------------------- defaults in payload
+
 
 def test_missing_view_key_in_payload(tmp_path: Path) -> None:
     '''A container whose project.json lacks the "view" key loads with defaults.'''

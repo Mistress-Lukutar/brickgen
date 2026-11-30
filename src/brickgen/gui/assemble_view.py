@@ -2,8 +2,8 @@
 File:   assemble_view.py
 Brief:  Assemble-tab 3D viewport: free piece placement, collision feedback, magnets.
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations
@@ -537,10 +537,7 @@ class AssembleView(PreviewWidget):
             x, y, z = float(position[0]), float(position[1]), float(position[2])
 
         # Multi-piece group drop.
-        if (
-            self._ghost_group is not None
-            and len(self._ghost_group) >= 2
-        ):
+        if self._ghost_group is not None and len(self._ghost_group) >= 2:
             self._drop_ghost_group(x, y, z)
             return
 
@@ -564,9 +561,7 @@ class AssembleView(PreviewWidget):
         # the support set so the next drop stacks on it.
         self._drag_supports = self._query_supports(set())
 
-    def _drop_ghost_group(
-        self, x: float, y: float, z: float
-    ) -> None:
+    def _drop_ghost_group(self, x: float, y: float, z: float) -> None:
         '''Drop a multi-piece ghost group atomically.
 
         All entries are validated against existing supports (and each other
@@ -603,12 +598,8 @@ class AssembleView(PreviewWidget):
             py = y + dy_r
             pz = max(z + entry['dz'], 0.0)
 
-            rects_i = transform_footprint_rects(
-                entry['base_rects'], rot, flip
-            )
-            stack_offset = (
-                entry['height'] if flip else entry['block_height']
-            )
+            rects_i = transform_footprint_rects(entry['base_rects'], rot, flip)
+            stack_offset = entry['height'] if flip else entry['block_height']
             if not assemble_pose_collides(
                 supports_snapshot,
                 offset_rects(rects_i, px, py),
@@ -620,21 +611,26 @@ class AssembleView(PreviewWidget):
                 hx, hy = _bbox_halves(rects_i)
                 supports_snapshot.append(
                     Support(
-                        x=px, y=py, z=pz,
-                        hx=hx, hy=hy,
+                        x=px,
+                        y=py,
+                        z=pz,
+                        hx=hx,
+                        hy=hy,
                         height=entry['height'],
                         stack_top=pz + stack_offset,
                         rects=offset_rects(rects_i, px, py),
                     )
                 )
-                infos.append({
-                    'block': entry['block'],
-                    'x': px,
-                    'y': py,
-                    'z': pz,
-                    'rot_z': rot,
-                    'flipped': flip,
-                })
+                infos.append(
+                    {
+                        'block': entry['block'],
+                        'x': px,
+                        'y': py,
+                        'z': pz,
+                        'rot_z': rot,
+                        'flipped': flip,
+                    }
+                )
             else:
                 # Any collision → refuse the whole group.
                 self._tint_ghost(True)

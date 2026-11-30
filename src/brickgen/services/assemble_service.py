@@ -2,8 +2,8 @@
 File:   assemble_service.py
 Brief:  Pure Assemble-tab domain logic: part grouping, counts, snap and stacking.
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations

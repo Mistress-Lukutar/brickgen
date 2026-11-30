@@ -3,7 +3,7 @@ File:   reasoning.py
 Brief:  Reasoning-effort capability detection and per-protocol payload mapping.
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 
 Reasoning control is not uniform across providers, so the chat exposes a
 per-model *capability* plus a per-user *effort choice*:

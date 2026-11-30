@@ -3,7 +3,7 @@ File:   types.py
 Brief:  Protocol-agnostic types for the LLM client package.
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 '''
 
 from __future__ import annotations

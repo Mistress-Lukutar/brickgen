@@ -2,8 +2,8 @@
 File:   test_assemble_service.py
 Brief:  Unit tests for the pure Assemble-tab service (groups, counts, snapping).
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations
@@ -184,11 +184,18 @@ def test_assemble_supports_rects_world_offset_and_rotation() -> None:
 # assemble_pose_collides — collision tests
 # ---------------------------------------------------------------------------
 
+
 def test_pose_collides_body_intersection() -> None:
     '''Pose overlapping a support's XY material AND z-interval (no contact
     plane match) returns True.'''
     support = Support(
-        x=0.0, y=0.0, z=0.0, hx=10.0, hy=10.0, height=8.8, stack_top=3.0,
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        hx=10.0,
+        hy=10.0,
+        height=8.8,
+        stack_top=3.0,
         rects=(Rect(0.0, 0.0, 10.0, 10.0),),
     )
     pose_rects = (Rect(2.0, 2.0, 4.0, 4.0),)
@@ -202,7 +209,13 @@ def test_pose_allows_exact_stack_contact() -> None:
     '''Pose z == support.stack_top is a legal contact (False); 1e-3 offset
     inside the body returns True.'''
     support = Support(
-        x=0.0, y=0.0, z=0.0, hx=10.0, hy=10.0, height=8.8, stack_top=3.0,
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        hx=10.0,
+        hy=10.0,
+        height=8.8,
+        stack_top=3.0,
         rects=(Rect(0.0, 0.0, 10.0, 10.0),),
     )
     pose_rects = (Rect(2.0, 2.0, 4.0, 4.0),)
@@ -218,7 +231,13 @@ def test_pose_allows_exact_stack_contact() -> None:
 def test_pose_allows_under_overhang_contact() -> None:
     '''Support bottom == pose z + stack_offset is a legal contact (False).'''
     support = Support(
-        x=0.0, y=0.0, z=3.0, hx=10.0, hy=10.0, height=8.8, stack_top=11.8,
+        x=0.0,
+        y=0.0,
+        z=3.0,
+        hx=10.0,
+        hy=10.0,
+        height=8.8,
+        stack_top=11.8,
         rects=(Rect(0.0, 0.0, 10.0, 10.0),),
     )
     pose_rects = (Rect(2.0, 2.0, 4.0, 4.0),)
@@ -231,7 +250,13 @@ def test_pose_allows_under_overhang_contact() -> None:
 def test_pose_clear_above_and_below() -> None:
     '''Z-ranges disjoint (above and below) return False.'''
     support = Support(
-        x=0.0, y=0.0, z=0.0, hx=10.0, hy=10.0, height=8.8, stack_top=3.0,
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        hx=10.0,
+        hy=10.0,
+        height=8.8,
+        stack_top=3.0,
         rects=(Rect(0.0, 0.0, 10.0, 10.0),),
     )
     pose_rects = (Rect(2.0, 2.0, 4.0, 4.0),)
@@ -265,7 +290,13 @@ def test_pose_flipped_uses_total_height_contact() -> None:
     settings = project.blocks[0].to_settings(project.settings)
     total_h = settings.total_height
     support = Support(
-        x=0.0, y=0.0, z=total_h, hx=10.0, hy=10.0, height=8.8, stack_top=total_h + 3.0,
+        x=0.0,
+        y=0.0,
+        z=total_h,
+        hx=10.0,
+        hy=10.0,
+        height=8.8,
+        stack_top=total_h + 3.0,
         rects=(Rect(0.0, 0.0, 10.0, 10.0),),
     )
     pose_rects = (Rect(2.0, 2.0, 4.0, 4.0),)
@@ -279,12 +310,19 @@ def test_pose_flipped_uses_total_height_contact() -> None:
 # assemble_snap_target — rewritten and new tests
 # ---------------------------------------------------------------------------
 
+
 def _box_support(
     x: float = 0.0, y: float = 0.0, hx: float = 8.0, hy: float = 8.0
 ) -> Support:
     '''One rectangular support at floor level with stack_top 3.'''
     return Support(
-        x=x, y=y, z=0.0, hx=hx, hy=hy, height=8.8, stack_top=3.0,
+        x=x,
+        y=y,
+        z=0.0,
+        hx=hx,
+        hy=hy,
+        height=8.8,
+        stack_top=3.0,
         rects=(Rect(x, y, hx, hy),),
     )
 
@@ -292,9 +330,17 @@ def _box_support(
 def test_snap_target_grid_only() -> None:
     '''Without part snapping the corner-rounded cursor target at z=0.'''
     x, y, z = assemble_snap_target(
-        3.0, 7.0, 0.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, [],
-        4.0, True, False,
+        3.0,
+        7.0,
+        0.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        [],
+        4.0,
+        True,
+        False,
     )
     # Corners at 0/4: the footprint fills one grid cell per axis.
     assert (x, y, z) == (4.0, 8.0, 0.0)
@@ -303,9 +349,17 @@ def test_snap_target_grid_only() -> None:
 def test_snap_target_no_snapping() -> None:
     '''All snapping off: the raw cursor point on the floor.'''
     x, y, z = assemble_snap_target(
-        3.3, 7.7, 0.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, [],
-        4.0, False, False,
+        3.3,
+        7.7,
+        0.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        [],
+        4.0,
+        False,
+        False,
     )
     assert (x, y, z) == (3.3, 7.7, 0.0)
 
@@ -315,9 +369,17 @@ def test_snap_target_stacks_on_overlap() -> None:
     supports = [_box_support()]
     # cursor_z=4 inside support body (0..8.8), base at z=4 collides.
     x, y, z = assemble_snap_target(
-        3.0, 3.0, 4.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, supports,
-        4.0, True, True,
+        3.0,
+        3.0,
+        4.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        supports,
+        4.0,
+        True,
+        True,
     )
     assert (x, y) == (4.0, 4.0)  # corner-rounded cursor
     assert z == pytest.approx(3.0)  # stack_top above the support bottom
@@ -329,9 +391,17 @@ def test_snap_target_side_flush_wins_when_closer() -> None:
     # Cursor just outside the +X side (side contact needs 8+4=12).
     # cursor_z=1 rounds to base_z=0 with step=4, so side flush at floor wins.
     x, y, z = assemble_snap_target(
-        13.0, 0.5, 1.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, supports,
-        4.0, True, True,
+        13.0,
+        0.5,
+        1.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        supports,
+        4.0,
+        True,
+        True,
     )
     assert x == pytest.approx(12.0)
     assert y == pytest.approx(0.0)
@@ -344,9 +414,17 @@ def test_snap_target_stacking_preferred_on_tie() -> None:
     # (8, 0) overlapping the support (stacking candidate).
     supports = [_box_support(x=-2.0)]
     x, y, z = assemble_snap_target(
-        9.0, 0.0, 4.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, supports,
-        4.0, True, True,
+        9.0,
+        0.0,
+        4.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        supports,
+        4.0,
+        True,
+        True,
     )
     assert z == pytest.approx(3.0)
     assert (x, y) == (8.0, 0.0)
@@ -356,9 +434,17 @@ def test_snap_target_far_from_parts_falls_back_to_grid() -> None:
     '''No nearby pieces: the plain corner-rounded floor position.'''
     supports = [_box_support()]
     x, y, z = assemble_snap_target(
-        200.0, 100.0, 4.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, supports,
-        4.0, True, True,
+        200.0,
+        100.0,
+        4.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        supports,
+        4.0,
+        True,
+        True,
     )
     assert (x, y, z) == (200.0, 100.0, 4.0)  # cursor_z=4 rounds to base_z=4 with step=4
 
@@ -371,9 +457,17 @@ def test_snap_target_drops_into_excluded_void() -> None:
     supports = assemble_supports(project)
     # Cursor inside the void cell (2, 0): spans x [0.5u, 1.5u].
     x, y, z = assemble_snap_target(
-        1.5 * unit, -unit / 2, 0.0,
-        (Rect(0.0, 0.0, unit / 2, unit / 2),), unit, unit / 2, False, supports,
-        unit, True, True,
+        1.5 * unit,
+        -unit / 2,
+        0.0,
+        (Rect(0.0, 0.0, unit / 2, unit / 2),),
+        unit,
+        unit / 2,
+        False,
+        supports,
+        unit,
+        True,
+        True,
     )
     assert (x, y) == pytest.approx((1.5 * unit, -unit / 2))
     assert z == pytest.approx(0.0)
@@ -389,9 +483,17 @@ def test_snap_target_side_flush_against_notch_wall() -> None:
     # -X wall (the row-0 material edge at x = 0.5u): the one-cell piece
     # center lands at 0.5u + u/2 = u.
     x, y, z = assemble_snap_target(
-        unit + unit / 8, -unit / 2, 0.0,
-        (Rect(0.0, 0.0, unit / 2, unit / 2),), unit, unit / 2, False, supports,
-        unit, True, True,
+        unit + unit / 8,
+        -unit / 2,
+        0.0,
+        (Rect(0.0, 0.0, unit / 2, unit / 2),),
+        unit,
+        unit / 2,
+        False,
+        supports,
+        unit,
+        True,
+        True,
     )
     assert x == pytest.approx(unit)
     assert y == pytest.approx(-unit / 2)
@@ -402,15 +504,24 @@ def test_snap_target_side_flush_against_notch_wall() -> None:
 # Required NEW test cases for assemble_snap_target
 # ---------------------------------------------------------------------------
 
+
 def test_snap_target_free_float_above_pieces() -> None:
     '''snap_to_parts=True, base footprint NOT overlapping any support,
     cursor_z=12 returns the rounded base at z=12 (no lift, no drop).'''
     supports = [_box_support()]
     # Cursor far from all supports in XY, high in Z.
     x, y, z = assemble_snap_target(
-        50.0, 50.0, 12.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, supports,
-        4.0, True, True,
+        50.0,
+        50.0,
+        12.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        supports,
+        4.0,
+        True,
+        True,
     )
     assert (x, y) == pytest.approx((52.0, 52.0))  # corner-rounded
     assert z == pytest.approx(12.0)  # rounded to step=4
@@ -422,9 +533,17 @@ def test_snap_target_blocked_base_falls_to_stack() -> None:
     supports = [_box_support()]
     # Cursor at (3, 3) rounds to base at (4, 4), z=0 collides in body.
     x, y, z = assemble_snap_target(
-        3.0, 3.0, 2.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, supports,
-        4.0, True, True,
+        3.0,
+        3.0,
+        2.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        supports,
+        4.0,
+        True,
+        True,
     )
     assert (x, y) == pytest.approx((4.0, 4.0))
     assert z == pytest.approx(3.0)  # stacked on stack_top
@@ -436,9 +555,17 @@ def test_snap_target_side_flush_at_top_plane() -> None:
     support = _box_support(x=4.0)  # spans x [-4, 12]
     # Cursor just outside +X side at z=3 (≈ stack_top).
     x, y, z = assemble_snap_target(
-        13.0, 0.5, 3.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, [support],
-        4.0, True, True,
+        13.0,
+        0.5,
+        3.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        [support],
+        4.0,
+        True,
+        True,
     )
     # Side flush at stack_top plane wins over side flush at floor level.
     assert x == pytest.approx(12.0)
@@ -450,14 +577,28 @@ def test_snap_target_stack_on_floating_support() -> None:
     '''A support with z=16 (floating piece), cursor over it at z within its
     body returns stacking candidate at its stack_top (~16+block_height).'''
     floating = Support(
-        x=0.0, y=0.0, z=16.0, hx=8.0, hy=8.0, height=8.8, stack_top=19.0,
+        x=0.0,
+        y=0.0,
+        z=16.0,
+        hx=8.0,
+        hy=8.0,
+        height=8.8,
+        stack_top=19.0,
         rects=(Rect(0.0, 0.0, 8.0, 8.0),),
     )
     # Cursor at (3, 3) inside floating support; z=17 inside body.
     x, y, z = assemble_snap_target(
-        3.0, 3.0, 17.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, [floating],
-        4.0, True, True,
+        3.0,
+        3.0,
+        17.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        [floating],
+        4.0,
+        True,
+        True,
     )
     assert (x, y) == pytest.approx((4.0, 4.0))
     assert z == pytest.approx(19.0)  # stacked on floating support's stack_top
@@ -468,9 +609,17 @@ def test_snap_target_z_grid_rounding() -> None:
     supports = [_box_support()]
     # Cursor far from supports so base position wins.
     x, y, z = assemble_snap_target(
-        50.0, 50.0, 13.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, supports,
-        4.0, True, True,
+        50.0,
+        50.0,
+        13.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        supports,
+        4.0,
+        True,
+        True,
     )
     assert z == pytest.approx(12.0)  # round(13/4)*4 = 12
 
@@ -480,9 +629,18 @@ def test_snap_target_z_step_custom() -> None:
     supports = [_box_support()]
     # step=2.0, z_step=2.5, cursor_z=7.0 → z rounds to 7.5 (multiple of 2.5)
     x, y, z = assemble_snap_target(
-        50.0, 50.0, 7.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, supports,
-        2.0, True, True, z_step=2.5,
+        50.0,
+        50.0,
+        7.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        supports,
+        2.0,
+        True,
+        True,
+        z_step=2.5,
     )
     assert z == pytest.approx(7.5)  # round(7.0/2.5)*2.5 = 7.5
     # X/Y still use step=2.0 — cursor at (50,50) with hx=4 → _grid_round(46,2)+4=50
@@ -495,9 +653,18 @@ def test_snap_target_z_step_none_fallback() -> None:
     supports = [_box_support()]
     # step=2.0, z_step=None → same as before: cursor_z=7.0 rounds to 8.0
     x, y, z = assemble_snap_target(
-        50.0, 50.0, 7.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, supports,
-        2.0, True, True, z_step=None,
+        50.0,
+        50.0,
+        7.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        supports,
+        2.0,
+        True,
+        True,
+        z_step=None,
     )
     assert z == pytest.approx(8.0)  # round(7.0/2.0)*2.0 = 8.0
 
@@ -510,14 +677,28 @@ def test_snap_target_flipped_stack_offset() -> None:
     total_h = settings.total_height
     # Normal support at floor level.
     support = Support(
-        x=0.0, y=0.0, z=0.0, hx=8.0, hy=8.0, height=8.8, stack_top=3.0,
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        hx=8.0,
+        hy=8.0,
+        height=8.8,
+        stack_top=3.0,
         rects=(Rect(0.0, 0.0, 8.0, 8.0),),
     )
     # Flipped piece: cursor just above support, z inside body.
     x, y, z = assemble_snap_target(
-        3.0, 3.0, 2.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), total_h, 3.0, True, [support],
-        4.0, True, True,
+        3.0,
+        3.0,
+        2.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        total_h,
+        3.0,
+        True,
+        [support],
+        4.0,
+        True,
+        True,
     )
     assert (x, y) == pytest.approx((4.0, 4.0))
     assert z == pytest.approx(3.0)  # stacked at support.stack_top regardless of flip
@@ -539,18 +720,38 @@ def test_snap_target_pick_point_on_tall_piece_wins() -> None:
     near the PICK xy.
     '''
     tall = Support(
-        x=0.0, y=0.0, z=0.0, hx=8.0, hy=8.0, height=8.8, stack_top=10.0,
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        hx=8.0,
+        hy=8.0,
+        height=8.8,
+        stack_top=10.0,
         rects=(Rect(0.0, 0.0, 8.0, 8.0),),
     )
     short = Support(
-        x=20.0, y=20.0, z=0.0, hx=8.0, hy=8.0, height=8.8, stack_top=3.0,
+        x=20.0,
+        y=20.0,
+        z=0.0,
+        hx=8.0,
+        hy=8.0,
+        height=8.8,
+        stack_top=3.0,
         rects=(Rect(20.0, 20.0, 8.0, 8.0),),
     )
     # Cursor far from both supports in XY, high above at z=12.
     x, y, z = assemble_snap_target(
-        50.0, 50.0, 12.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, [tall, short],
-        4.0, True, True,
+        50.0,
+        50.0,
+        12.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        [tall, short],
+        4.0,
+        True,
+        True,
         pick_point=(0.0, 0.0, 10.0),  # on tall piece's top
     )
     # The tall support's stack_top candidate wins (distance from pick=0).
@@ -568,9 +769,17 @@ def test_snap_target_pick_point_on_side_keeps_cursor_z() -> None:
     # pick_point on the +X side face of the support at mid-height.
     pick_pt: tuple[float, float, float] = (18.0, 10.0, 4.4)
     x, y, z = assemble_snap_target(
-        10.0, 10.0, 12.0,
-        (Rect(0.0, 0.0, 4.0, 4.0),), 4.0, 3.0, False, [support],
-        4.0, True, True,
+        10.0,
+        10.0,
+        12.0,
+        (Rect(0.0, 0.0, 4.0, 4.0),),
+        4.0,
+        3.0,
+        False,
+        [support],
+        4.0,
+        True,
+        True,
         pick_point=pick_pt,
     )
     # Free candidate (8, 8, 12) distance to pick (18, 10, 4.4): sqrt(100+4+57.76)=13.7
@@ -582,6 +791,7 @@ def test_snap_target_pick_point_on_side_keeps_cursor_z() -> None:
 # ---------------------------------------------------------------------------
 # assemble_summary — unchanged
 # ---------------------------------------------------------------------------
+
 
 def test_assemble_summary() -> None:
     '''Summary reports placed/planned counts and part types.'''

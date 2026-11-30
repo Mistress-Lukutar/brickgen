@@ -2,8 +2,8 @@
 File:   test_keys.py
 Brief:  Layout-independent keyboard-key resolution unit tests.
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations
@@ -23,9 +23,9 @@ def test_native_vk_to_key_letter_mapping() -> None:
     # Lowercase X11 keysyms 0x61..0x7A (a-z → subtract 0x20)
     assert native_vk_to_key(0x72) is Qt.Key.Key_R
     # Non-letter codes return None
-    assert native_vk_to_key(0x20) is None   # space
-    assert native_vk_to_key(0x1B) is None   # escape
-    assert native_vk_to_key(0) is None      # unset
+    assert native_vk_to_key(0x20) is None  # space
+    assert native_vk_to_key(0x1B) is None  # escape
+    assert native_vk_to_key(0) is None  # unset
 
 
 def test_event_key_fallback() -> None:
@@ -57,12 +57,12 @@ def test_layout_bug_regression_cyrillic() -> None:
     # Build an event where key() returns Cyrillic but nativeVK is Latin R
     ev = QKeyEvent(
         QEvent.Type.KeyPress,
-        0x043A,           # Cyrillic char → Qt.Key(0x043A) == 1082
+        0x043A,  # Cyrillic char → Qt.Key(0x043A) == 1082
         Qt.KeyboardModifier.NoModifier,
-        0,                # nativeScanCode
-        0x52,             # nativeVirtualKey = VK_R
-        0,                # nativeModifiers
+        0,  # nativeScanCode
+        0x52,  # nativeVirtualKey = VK_R
+        0,  # nativeModifiers
     )
-    assert ev.key() != Qt.Key.Key_R         # key() returns Cyrillic code
-    assert ev.nativeVirtualKey() == 0x52     # native path has Latin R
-    assert event_key(ev) is Qt.Key.Key_R    # resolver picks up native VK
+    assert ev.key() != Qt.Key.Key_R  # key() returns Cyrillic code
+    assert ev.nativeVirtualKey() == 0x52  # native path has Latin R
+    assert event_key(ev) is Qt.Key.Key_R  # resolver picks up native VK

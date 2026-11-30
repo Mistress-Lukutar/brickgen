@@ -2,8 +2,8 @@
 File:   move_gizmo.py
 Brief:  Screen-fixed axis-arrow move gizmo (XY on planning/placement, XYZ on assemble).
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations

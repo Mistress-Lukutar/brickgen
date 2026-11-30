@@ -3,7 +3,7 @@ File:   test_types.py
 Brief:  Unit tests for LLM type heuristics and defaults.
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 '''
 
 from __future__ import annotations

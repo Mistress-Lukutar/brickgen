@@ -3,7 +3,7 @@ File:   settings_models.py
 Brief:  Pydantic models for AI provider/chat settings (AppSettings.ai).
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 
 Lenient on purpose: a single junk value in settings.json must degrade to a
 sane default instead of invalidating the whole file (load_app_settings

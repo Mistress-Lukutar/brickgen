@@ -3,7 +3,7 @@ File:   gemini_client.py
 Brief:  Google Gemini client (SSE streaming, function calling, models).
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 '''
 
 from __future__ import annotations

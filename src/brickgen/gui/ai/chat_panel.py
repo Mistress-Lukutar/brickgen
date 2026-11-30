@@ -4,7 +4,7 @@ Brief:  AI chat sidebar panel: conversation list, message rendering, composer,
         streaming, and tool-confirmation banner.
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 
 Talks to the rest of the app only through Qt signals (outgoing) and
 slots/methods (incoming). Does NOT import MainWindow, ChatEngine, or

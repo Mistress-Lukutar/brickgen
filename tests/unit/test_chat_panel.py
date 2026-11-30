@@ -3,7 +3,7 @@ File:   test_chat_panel.py
 Brief:  Offscreen GUI tests for the AI chat panel integration through MainWindow.
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 '''
 
 from __future__ import annotations
@@ -254,9 +254,7 @@ def test_confirm_banner_remove_blocks(
     # (queued event) — a bare busy check can pass before the worker even
     # starts the resume coroutine.
     window._chat_panel.banner_deny.click()
-    assert _pump_until(
-        window, lambda: 'tool_result' in [n for n, _ in _ev3]
-    )
+    assert _pump_until(window, lambda: 'tool_result' in [n for n, _ in _ev3])
     assert _pump_until(window, lambda: not window._agent_engine.busy)
 
     # The conversation has a tool message with is_error=True part.

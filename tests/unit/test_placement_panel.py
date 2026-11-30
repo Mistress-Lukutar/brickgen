@@ -3,8 +3,8 @@ File:   test_placement_panel.py
 Brief:  Offscreen PlacementPanel tests: bed-range signals, tools state,
         tri-state flip checkbox and sizing.
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations

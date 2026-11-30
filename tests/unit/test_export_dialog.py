@@ -2,8 +2,8 @@
 File:   test_export_dialog.py
 Brief:  Unit tests for the export format menu order.
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations

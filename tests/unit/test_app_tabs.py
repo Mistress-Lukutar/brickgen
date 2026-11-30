@@ -2,8 +2,8 @@
 File:   test_app_tabs.py
 Brief:  Integration tests for the MainWindow tab integration (S4).
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations
@@ -775,8 +775,9 @@ def test_write_project_embeds_thumbnail(
     fake_png = b'\x89PNG\r\n\x1a\n' + b'renderer-output'
     monkeypatch.setattr(
         'brickgen.gui.app.render_scene_png',
-        lambda meshes, colors, meta: recorded.append((meshes, colors, meta))
-        or fake_png,
+        lambda meshes, colors, meta: (
+            recorded.append((meshes, colors, meta)) or fake_png
+        ),
     )
 
     # Assemble scene still empty -> hook falls back to the planning scene.
@@ -1057,6 +1058,7 @@ def test_mark_dirty_boot_guard(window: MainWindow) -> None:
 
 
 # -------------------------------------------------------- gizmo toggle per tab
+
 
 def test_view_gizmo_toggle_shared_flag(window: MainWindow) -> None:
     '''The View>Show move gizmo toggle sets the shared project flag.'''

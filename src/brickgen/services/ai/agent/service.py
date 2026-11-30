@@ -3,7 +3,7 @@ File:   service.py
 Brief:  Agent loop: streams from the LLM, executes tools, manages history.
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 
 Port of the synth-gallery ``AiChatService`` loop, bound to the project
 chat tree (``services.ai.chat_models``) instead of a database.  The loop

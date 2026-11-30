@@ -3,7 +3,7 @@ File:   bridge.py
 Brief:  GUI-thread bridge implementing the agent ToolHost for MainWindow.
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 
 The agent loop runs on a worker thread; every tool call lands here and is
 marshaled to the GUI thread through a queued signal + event handoff.  All

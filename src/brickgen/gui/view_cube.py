@@ -2,8 +2,8 @@
 File:   view_cube.py
 Brief:  Top-right navigation view cube: colored +-X/Y/Z faces, ortho axis views.
 Author: Mistress-Lukutar
-Date:   2026-11-29
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations

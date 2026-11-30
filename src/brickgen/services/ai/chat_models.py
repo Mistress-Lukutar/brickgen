@@ -3,7 +3,7 @@ File:   chat_models.py
 Brief:  Project-bound chat history: conversation/message tree models.
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 
 Messages form a tree (``parent_id``); ``active_leaf_id`` marks the branch
 tip that is displayed and extended.  Versions of one user message are its

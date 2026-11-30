@@ -3,7 +3,7 @@ File:   preferences_ai.py
 Brief:  "AI" page of the preferences dialog: providers, models, limits.
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 '''
 
 from __future__ import annotations

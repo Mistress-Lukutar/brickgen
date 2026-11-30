@@ -2,8 +2,8 @@
 File:   placement_view.py
 Brief:  Print-placement viewport: piece actors plus per-bed grids and zone overlays.
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations

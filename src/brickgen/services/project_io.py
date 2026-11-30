@@ -2,8 +2,8 @@
 File:   project_io.py
 Brief:  ZIP-container save/load of BrickGen multi-block projects (v1 schema).
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations

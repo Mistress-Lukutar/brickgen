@@ -2,8 +2,8 @@
 File:   test_grid_editor.py
 Brief:  Unit tests for the layout CellGridEditor selection behavior.
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 import os

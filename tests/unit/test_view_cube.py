@@ -2,8 +2,8 @@
 File:   test_view_cube.py
 Brief:  Offscreen view-cube tests: face picking, axis views, hover, assemble tab.
 Author: Mistress-Lukutar
-Date:   2026-11-29
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations

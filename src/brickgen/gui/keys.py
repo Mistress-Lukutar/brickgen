@@ -2,8 +2,8 @@
 File:   keys.py
 Brief:  Layout-independent keyboard-key resolution for hotkey handlers.
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations

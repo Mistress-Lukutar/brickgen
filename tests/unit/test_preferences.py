@@ -3,7 +3,7 @@ File:   test_preferences.py
 Brief:  Offscreen GUI tests for the tabbed preferences dialog.
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 '''
 
 from __future__ import annotations

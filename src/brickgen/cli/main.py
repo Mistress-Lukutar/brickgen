@@ -2,8 +2,8 @@
 File:   main.py
 Brief:  Typer CLI entry point for headless project export of print layouts.
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations

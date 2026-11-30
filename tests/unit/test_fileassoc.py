@@ -2,8 +2,8 @@
 File:   test_fileassoc.py
 Brief:  Unit tests for per-user Windows file association (HKCU).
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ _EXT_KEY = fileassoc._EXT_KEY  # noqa: SLF001
 
 
 # ====================================================================== fake winreg
+
 
 class _FakeWinreg:
     '''Minimal in-memory registry store for testing fileassoc functions.'''
@@ -100,6 +101,7 @@ def fake_openkey(fake: _FakeWinreg, root, path: str, _reserved, access):
 
 # ===================================================================== fixtures
 
+
 @pytest.fixture()
 def fake_winreg():
     '''Provide a mock winreg module and patch fileassoc to use it.'''
@@ -119,6 +121,7 @@ def fake_icon_path():
 
 # ====================================================================== tests
 
+
 class TestAssociate:
     """associate() writes the four HKCU keys with expected values."""
 
@@ -133,9 +136,7 @@ class TestAssociate:
 
     def test_associate_writes_command_with_pythonw(self, fake_winreg):
         fileassoc.associate()
-        cmd = fake_winreg._data.get(
-            f"{_PROGID_KEY}\\shell\\open\\command"
-        )
+        cmd = fake_winreg._data.get(f"{_PROGID_KEY}\\shell\\open\\command")
         assert cmd is not None
         assert "pythonw.exe" in cmd or "python.exe" in cmd
         assert "-m brickgen.gui.app" in cmd
@@ -143,9 +144,7 @@ class TestAssociate:
 
     def test_associate_writes_extension_mapping(self, fake_winreg):
         fileassoc.associate()
-        assert fake_winreg._data.get(_EXT_KEY) == (
-            "BrickGen.Project.1"
-        )
+        assert fake_winreg._data.get(_EXT_KEY) == ("BrickGen.Project.1")
 
 
 class TestIsAssociated:
@@ -176,17 +175,11 @@ class TestDisassociate:
         fileassoc.associate()
         # Sanity: keys exist before disassociate.
         assert _EXT_KEY in fake_winreg._data
-        assert (
-            f"{_PROGID_KEY}\\shell\\open\\command"
-            in fake_winreg._data
-        )
+        assert f"{_PROGID_KEY}\\shell\\open\\command" in fake_winreg._data
 
         fileassoc.disassociate()
         assert _EXT_KEY not in fake_winreg._data
-        assert (
-            f"{_PROGID_KEY}\\shell\\open\\command"
-            not in fake_winreg._data
-        )
+        assert f"{_PROGID_KEY}\\shell\\open\\command" not in fake_winreg._data
 
     def test_disassociate_after_is_associated(self, fake_winreg):
         fileassoc.associate()

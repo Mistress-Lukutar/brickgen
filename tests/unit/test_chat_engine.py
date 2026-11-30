@@ -3,7 +3,7 @@ File:   test_chat_engine.py
 Brief:  Offscreen tests for the ChatEngine thread + event signal bridge.
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 '''
 
 from __future__ import annotations

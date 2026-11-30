@@ -3,7 +3,7 @@ File:   llm/__init__.py
 Brief:  Provider-agnostic LLM client package (chat streaming, tools, models).
 Author: Mistress-Lukutar
 Date:   2026-11-30
-Version: v1.0.0
+Version: v1.1.0
 '''
 
 from brickgen.services.ai.llm.anthropic_client import AnthropicClient

@@ -2,8 +2,8 @@
 File:   fileassoc.py
 Brief:  Per-user Windows file association for .bgp project files (HKCU only).
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations
@@ -115,14 +115,16 @@ def associate() -> None:
     # DefaultIcon (optional — skip silently when icon is missing).
     icon = _icon_path()
     if icon is not None:
-        with winreg.CreateKeyEx(root, f"{_PROGID_KEY}\\DefaultIcon", 0,
-                                winreg.KEY_WRITE) as key:
+        with winreg.CreateKeyEx(
+            root, f"{_PROGID_KEY}\\DefaultIcon", 0, winreg.KEY_WRITE
+        ) as key:
             winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(icon))
 
     # Shell open command.
     cmd = _gui_command()
-    with winreg.CreateKeyEx(root, f"{_PROGID_KEY}\\shell\\open\\command", 0,
-                            winreg.KEY_WRITE) as key:
+    with winreg.CreateKeyEx(
+        root, f"{_PROGID_KEY}\\shell\\open\\command", 0, winreg.KEY_WRITE
+    ) as key:
         winreg.SetValueEx(key, "", 0, winreg.REG_SZ, cmd)
 
     # File-extension mapping → ProgID.

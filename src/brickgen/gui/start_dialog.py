@@ -2,8 +2,8 @@
 File:   start_dialog.py
 Brief:  Startup welcome dialog: new project, open project, recent list.
 Author: Mistress-Lukutar
-Date:   2026-11-25
-Version: v1.0.0
+Date:   2026-11-30
+Version: v1.1.0
 '''
 
 from __future__ import annotations
@@ -255,9 +255,7 @@ class StartDialog(QDialog):
                 except Exception:  # noqa: BLE001 - legacy .json raises; skip
                     pass
             self._list.addItem(item)
-            self._list.setItemWidget(
-                item, self._make_row(entry, exists, thumb_bytes)
-            )
+            self._list.setItemWidget(item, self._make_row(entry, exists, thumb_bytes))
 
     def _make_row(
         self, entry: str, exists: bool, thumb_bytes: bytes | None = None
@@ -275,7 +273,9 @@ class StartDialog(QDialog):
             # Thumbnail: scale to ~40 px keeping aspect ratio.
             img = QImage.fromData(thumb_bytes)
             pixmap = QPixmap.fromImage(img).scaled(
-                40, 40, Qt.AspectRatioMode.KeepAspectRatio,
+                40,
+                40,
+                Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
             thumb_label = QLabel()
