@@ -20,6 +20,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from brickgen.gui.assemble_view import AssembleView
+from brickgen.gui.placement_view import PlacementView
 from brickgen.gui.preview import PreviewWidget
 from brickgen.gui.view_cube import FACE_OPACITY, FACES, ViewCube, _cube_face_ray
 
@@ -104,6 +105,19 @@ def _assemble() -> Iterator[AssembleView]:
     '''A bare AssembleView (the cube is enabled in its constructor).'''
     _ensure_app()
     widget = AssembleView()
+    widget.resize(_W, _H)
+    widget.renderer.GetRenderWindow().SetSize(_W, _H)
+    try:
+        yield widget
+    finally:
+        widget.close()
+
+
+@contextmanager
+def _placement() -> Iterator[PlacementView]:
+    '''A bare PlacementView (the cube is enabled in its constructor).'''
+    _ensure_app()
+    widget = PlacementView()
     widget.resize(_W, _H)
     widget.renderer.GetRenderWindow().SetSize(_W, _H)
     try:
@@ -321,3 +335,16 @@ def test_cube_faces_are_semitransparent() -> None:
             assert prop.GetBackfaceCulling()
         for actor in cube._label_actors:
             assert actor.GetProperty().GetBackfaceCulling()
+
+
+def test_placement_view_enables_cube() -> None:
+    '''The placement tab shows the cube and routes its clicks to the view.'''
+    with _placement() as widget:
+        cube = widget._view_cube
+        assert cube is not None and cube.visible()
+        _aim(widget, (0.0, -120.0, 40.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+        _mouse_click(widget, _cube_center(widget))
+        cam = widget.renderer.GetActiveCamera()
+        assert cam.GetParallelProjection()
+        assert np.allclose(cam.GetViewUp(), _v(0.0, 0.0, 1.0))
+        assert not widget._view_cube_pressed

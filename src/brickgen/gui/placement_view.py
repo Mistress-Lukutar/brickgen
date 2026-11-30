@@ -61,6 +61,8 @@ class PlacementView(PreviewWidget):
             parent: Optional parent widget.
         '''
         super().__init__(parent=parent)
+        # Top-right navigation view cube: orthographic face views (CAD-style).
+        self.enable_view_cube()
         self._beds = PrintBedSettings()
         self._bed_grid_enabled = False
         self._zone_actors: list[pv.Actor] = []

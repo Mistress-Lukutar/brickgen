@@ -1098,6 +1098,8 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(pane)
         layout.setContentsMargins(0, 0, 0, 0)
         self._preview = PreviewWidget()
+        # Top-right navigation view cube: orthographic face views (CAD-style).
+        self._preview.enable_view_cube()
         layout.addWidget(self._preview, stretch=1)
         return pane
 

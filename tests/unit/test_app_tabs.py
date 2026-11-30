@@ -1088,3 +1088,18 @@ def test_view_gizmo_toggle_shared_flag(window: MainWindow) -> None:
     window._tabs.setCurrentIndex(0)
     window._act_show_gizmo.toggled.emit(True)
     window._dirty = False
+
+
+# -------------------------------------------------------- view cube per tab
+
+
+def test_view_cube_enabled_on_all_tabs(window: MainWindow) -> None:
+    '''Planning, assemble and placement viewports all show the view cube.'''
+    _reset_state(window)
+    window._dirty = False
+    assert window._preview._view_cube is not None
+    assert window._preview._view_cube.visible()
+    assert window._assemble_view._view_cube is not None
+    assert window._assemble_view._view_cube.visible()
+    assert window._placement_view._view_cube is not None
+    assert window._placement_view._view_cube.visible()
