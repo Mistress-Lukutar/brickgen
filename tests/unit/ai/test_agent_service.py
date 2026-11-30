@@ -48,12 +48,13 @@ class FakeClient:
         return []
 
 
-def _params() -> TurnParams:
+def _params(vision: bool = False) -> TurnParams:
     return TurnParams(
         endpoint=Endpoint(
             "https://api.example.com/v1", "k", "m1", AiProtocol.OPENAI_COMPATIBLE
         ),
         temperature=0.3,
+        vision=vision,
     )
 
 
@@ -295,7 +296,9 @@ async def test_screenshot_images_hydrate_on_replay(book, monkeypatch) -> None:
     )
     service = _make_service(monkeypatch, fake, registry)
     conversation = book.conversations[0]
-    await _collect(service.run_message_turn(book, conversation.id, "shot", _params()))
+    await _collect(
+        service.run_message_turn(book, conversation.id, "shot", _params(vision=True))
+    )
     part = conversation.active_messages()[2].parts[0]
     assert part["images"] == ["img0"]
     flat = [p for turn in fake.requests[1].turns for p in turn.parts]

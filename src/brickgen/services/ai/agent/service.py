@@ -114,6 +114,9 @@ class TurnParams:
     max_tokens: Optional[int] = None
     reasoning_style: Optional[str] = None
     reasoning: Optional[str] = None
+    # Whether the active model accepts images (screenshots).  When False,
+    # tool-result images degrade to a note in the tool content.
+    vision: bool = False
 
 
 @dataclass
@@ -136,6 +139,7 @@ class AgentService:
         # (conversation_id, call_id) -> {image_key: (mime_type, b64)}:
         # screenshot bytes live here for replay; only keys are persisted.
         self._turn_images: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
+        self._vision_enabled = False
 
     # ------------------------------------------------------------- prompts
 
@@ -287,6 +291,7 @@ class AgentService:
     ) -> AsyncIterator[tuple[str, dict]]:
         '''Stream from the LLM and execute tools until the turn ends.'''
         conversation = self._require_conversation(book, conversation_id)
+        self._vision_enabled = bool(getattr(params, "vision", False))
         accumulated = ""
         text_persisted = True
         usage_input = 0
@@ -434,6 +439,7 @@ class AgentService:
                 },
             )
 
+            image_keys: list[str] = []
             tool = self.registry.get(call.name)
             if tool is None:
                 content = f"unknown tool: {call.name}"
@@ -490,11 +496,20 @@ class AgentService:
                     )
                 else:
                     is_error = False
-                if images:
+                if images and self._vision_enabled:
                     self._turn_images[(conversation.id, call.call_id)] = {
                         f"img{i}": (image.mime_type, image.data_b64)
                         for i, image in enumerate(images)
                     }
+                    image_keys = sorted(
+                        self._turn_images[(conversation.id, call.call_id)]
+                    )
+                elif images:
+                    content += (
+                        "\n(screenshot captured, but the active model has no "
+                        "vision capability; enable a vision model in "
+                        "Preferences > AI to receive images)"
+                    )
 
             content = self._truncate(content)
             conversation.add_message(
@@ -505,9 +520,7 @@ class AgentService:
                         call.name,
                         content,
                         is_error=is_error,
-                        image_keys=sorted(
-                            self._turn_images.get((conversation.id, call.call_id), {})
-                        ),
+                        image_keys=image_keys,
                     )
                 ],
             )

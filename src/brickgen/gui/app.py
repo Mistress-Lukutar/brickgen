@@ -73,6 +73,8 @@ from brickgen.core.project import (
     PrintToolsSettings,
     Project,
 )
+from brickgen.gui.ai.bridge import AgentBridge
+from brickgen.gui.ai.engine import ChatEngine
 from brickgen.gui.assemble_panel import AssemblePanel
 from brickgen.gui.assemble_view import AssembleView
 from brickgen.gui.export_panel import ExportPanel
@@ -92,6 +94,12 @@ from brickgen.gui.preview import (
     piece_variant_mesh,
 )
 from brickgen.gui.start_dialog import StartDialog
+from brickgen.services.ai.agent.service import AgentService, TurnParams
+from brickgen.services.ai.agent.tools import build_registry
+from brickgen.services.ai.chat_models import ChatBook
+from brickgen.services.ai.llm.reasoning import effective_ui
+from brickgen.services.ai.llm.types import AiProtocol, Endpoint
+from brickgen.services.ai.settings_models import default_base_url
 from brickgen.services.app_settings import load_app_settings, save_app_settings
 from brickgen.services.assemble_service import (
     Support,
@@ -324,8 +332,55 @@ class MainWindow(QMainWindow):
         self._assemble_view.set_supports_provider(self._assemble_supports_excluding)
         self._tabs.currentChanged.connect(self._on_tab_changed)
 
+        # AI agent: the bridge is the ToolHost on the GUI thread; the engine
+        # runs the agent loop on a worker thread and streams events as
+        # signals (consumed by the chat panel from stage 5).
+        self._agent_bridge = AgentBridge(self)
+        self._agent_service = AgentService(registry=build_registry(self._agent_bridge))
+        self._agent_engine = ChatEngine(self._agent_service, parent=self)
+        self._agent_engine.start()
+        # Project-bound chat history (not part of Project: undo snapshots
+        # must never copy it).  Filled by _load_project_path / _write_project.
+        self._chats = ChatBook()
+
         self._booting = False
         self._mark_clean()  # fresh start: an untouched project is clean
+
+    # ------------------------------------------------------------------ agent
+
+    def _agent_turn_params(self) -> TurnParams | None:
+        '''Build the provider/model params for an agent turn.
+
+        Returns:
+            TurnParams, or None when no provider/model is configured.
+        '''
+        ai = self._app_settings.ai
+        provider = next(
+            (p for p in ai.providers if p.id == ai.active_provider_id), None
+        )
+        if provider is None or not ai.active_model_id:
+            return None
+        model = next(
+            (m for m in provider.models if m.model_id == ai.active_model_id), None
+        )
+        style = effective_ui(
+            provider.protocol,
+            ai.active_model_id,
+            model.reasoning_support if model else None,
+        )
+        return TurnParams(
+            endpoint=Endpoint(
+                base_url=provider.base_url or default_base_url(provider.protocol),
+                api_key=provider.api_key,
+                model_id=ai.active_model_id,
+                protocol=AiProtocol(provider.protocol),
+            ),
+            temperature=ai.temperature,
+            max_tokens=model.max_output_tokens if model else None,
+            reasoning_style=style,
+            reasoning=ai.reasoning_effort,
+            vision=bool(model.supports_vision) if model else False,
+        )
 
     # ------------------------------------------------------------------ tabs
 
@@ -924,9 +979,7 @@ class MainWindow(QMainWindow):
         self._assemble_view.selection_changed.connect(self._on_assemble_selection)
         self._assemble_view.blocks_moved.connect(self._on_assemble_pieces_moved)
         self._assemble_view.piece_placed.connect(self._on_assemble_piece_placed)
-        self._assemble_view.pieces_placed.connect(
-            self._on_assemble_pieces_placed
-        )
+        self._assemble_view.pieces_placed.connect(self._on_assemble_pieces_placed)
         self._assemble_view.delete_requested.connect(self._on_assemble_delete)
         self._assemble_panel.snap_grid_changed.connect(self._on_assemble_snap_grid)
         self._assemble_panel.snap_parts_changed.connect(self._on_assemble_snap_parts)
@@ -1321,6 +1374,7 @@ class MainWindow(QMainWindow):
             return
         # Non-blocking worker shutdown: without it the interpreter exit can
         # hang joining a live ProcessPoolExecutor worker.
+        self._agent_engine.shutdown()
         self._jobs.close()
         event.accept()
 
@@ -1636,17 +1690,19 @@ class MainWindow(QMainWindow):
                     if block.uid == e_block_uid
                 )
                 e_settings = self._project.block_settings(e_index)
-                group_entries.append({
-                    'block': e_index,
-                    'base_rects': base_footprint_rects(e_settings),
-                    'height': e_settings.total_height,
-                    'block_height': e_settings.block_height,
-                    'rot_z': int(entry.get("rot_z", 0)) % 4,
-                    'flipped': bool(entry.get("flipped", False)),
-                    'dx': float(entry.get("position_x", 0.0)) - anchor_pos_x,
-                    'dy': float(entry.get("position_y", 0.0)) - anchor_pos_y,
-                    'dz': float(entry.get("position_z", 0.0)) - anchor_pos_z,
-                })
+                group_entries.append(
+                    {
+                        'block': e_index,
+                        'base_rects': base_footprint_rects(e_settings),
+                        'height': e_settings.total_height,
+                        'block_height': e_settings.block_height,
+                        'rot_z': int(entry.get("rot_z", 0)) % 4,
+                        'flipped': bool(entry.get("flipped", False)),
+                        'dx': float(entry.get("position_x", 0.0)) - anchor_pos_x,
+                        'dy': float(entry.get("position_y", 0.0)) - anchor_pos_y,
+                        'dz': float(entry.get("position_z", 0.0)) - anchor_pos_z,
+                    }
+                )
             self._assemble_view.set_ghost_group(group_entries)
             message = (
                 f"Placing pasted group of {len(filtered)} piece(s): "
