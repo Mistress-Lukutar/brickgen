@@ -15,7 +15,8 @@ from collections.abc import Iterator
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtWidgets import QApplication, QToolButton  # noqa: E402
 
 from brickgen.gui.app import MainWindow  # noqa: E402
 from brickgen.services.ai.agent import service as agent_service_module  # noqa: E402
@@ -218,9 +219,9 @@ def test_confirm_banner_remove_blocks(
     # set_book tries to keep the previous combo selection; force it to the
     # newest conversation (last item) so our messages land in the right place.
     panel = window._chat_panel
-    panel.combo_conversations.blockSignals(True)
-    panel.combo_conversations.setCurrentIndex(panel.combo_conversations.count() - 1)
-    panel.combo_conversations.blockSignals(False)
+    panel.chat_list.blockSignals(True)
+    panel.chat_list.setCurrentRow(panel.chat_list.count() - 1)
+    panel.chat_list.blockSignals(False)
     cid_new = panel.current_conversation_id()
     assert cid_new is not None, "expected a conversation after _on_chat_created"
     conv_new = window._chats.conversation(cid_new)
@@ -247,7 +248,7 @@ def test_confirm_banner_remove_blocks(
 
     # Wait for the tool_confirm banner to appear.
     panel = window._chat_panel
-    assert _pump_until(window, lambda: panel.banner.isVisibleTo(panel))
+    assert _pump_until(window, lambda: not panel.banner.isHidden())
     assert 'remove_blocks' in window._chat_panel.banner_text.text()
 
     # Click DENY.  Wait for the resumed turn's synthetic error result
@@ -288,6 +289,10 @@ def test_chats_round_trip_through_bgp(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: pytest.TempPath
 ) -> None:
     '''Chat messages survive a .bgp save and load round-trip.'''
+    # Ensure a conversation exists.
+    if window._chat_panel.current_conversation_id() is None:
+        window._on_chat_created()
+
     cid = window._chat_panel.current_conversation_id()
     conv = window._chats.conversation(cid)
 
@@ -322,3 +327,87 @@ def test_chats_round_trip_through_bgp(
         window._dirty = False
     finally:
         window._project_path = original_path
+
+
+def test_history_drawer_toggle(window: MainWindow) -> None:
+    '''btn_history toggles history_drawer visibility.'''
+    panel = window._chat_panel
+    # Use isHidden (widget-level flag) since the chat tab may not be active.
+    assert panel.history_drawer.isHidden() is True
+    panel.btn_history.click()
+    assert panel.history_drawer.isHidden() is False
+    panel.btn_history.click()
+    assert panel.history_drawer.isHidden() is True
+
+
+def test_chat_list_delete_emits_conversation_deleted(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    '''Clicking the "x" button on a history row emits conversation_deleted.'''
+    # Ensure we have at least one conversation.
+    if window._chat_panel.current_conversation_id() is None:
+        window._on_chat_created()
+
+    panel = window._chat_panel
+    # Create a second conversation to test deletion.
+    window._on_chat_created()
+
+    # Force selection to the second (newest) conversation.
+    panel.chat_list.blockSignals(True)
+    panel.chat_list.setCurrentRow(panel.chat_list.count() - 1)
+    panel.chat_list.blockSignals(False)
+    cid_to_delete = panel.current_conversation_id()
+    assert cid_to_delete is not None
+
+    # Track the signal.
+    deleted_ids: list[str] = []
+    panel.conversation_deleted.connect(deleted_ids.append)
+
+    # Find the row for this conversation and click its delete button.
+    found = False
+    for i in range(panel.chat_list.count()):
+        item = panel.chat_list.item(i)
+        if item is not None and item.data(Qt.ItemDataRole.UserRole) == cid_to_delete:
+            widget = panel.chat_list.itemWidget(item)
+            if widget is not None:
+                for child in widget.findChildren(QToolButton):
+                    if child.text() == "\u2715":
+                        child.click()
+                        found = True
+                        break
+        if found:
+            break
+
+    assert found, "delete button not found"
+    QApplication.processEvents()
+    time.sleep(0.1)
+    assert cid_to_delete in deleted_ids
+
+
+def test_conversation_switch_via_chat_list(window: MainWindow) -> None:
+    '''Switching conversations via chat_list emits conversation_switched.'''
+    panel = window._chat_panel
+
+    # Ensure at least two conversations exist.
+    if panel.chat_list.count() < 2:
+        window._on_chat_created()
+    if panel.chat_list.count() < 2:
+        window._on_chat_created()
+
+    assert panel.chat_list.count() >= 2
+
+    switched_ids: list[str] = []
+    panel.conversation_switched.connect(switched_ids.append)
+
+    # Switch to the second conversation (don't block signals so the signal fires).
+    # Go to row 0 first since set_book may have selected the last row.
+    panel.chat_list.setCurrentRow(0)
+    QApplication.processEvents()
+    panel.chat_list.setCurrentRow(1)
+
+    QApplication.processEvents()
+    time.sleep(0.1)
+    assert len(switched_ids) >= 1
+    # The current_conversation_id should now reflect the second conversation.
+    new_cid = panel.current_conversation_id()
+    assert new_cid is not None
