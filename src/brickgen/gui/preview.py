@@ -554,6 +554,53 @@ def orbit_offset(
     return offset, up
 
 
+def roll_free_view_up(
+    view_dir: np.ndarray, current_up: np.ndarray
+) -> np.ndarray:
+    '''Roll-free view up for *view_dir*, keeping *current_up*'s hemisphere.
+
+    The horizon is level exactly when the view up lies in the plane spanned
+    by the view direction and the world Z axis. This returns the world Z
+    axis projected onto the plane perpendicular to *view_dir*, normalized,
+    flipped when needed so the correction never flips the view upside down
+    (the hemisphere of *current_up* is kept). When the camera looks straight
+    down the Z axis (top/bottom views, where the roll is undefined) the
+    current up is merely re-orthogonalized against *view_dir* and returned.
+
+    Args:
+        view_dir: View direction (focal point - position); any non-zero length.
+        current_up: Current view up vector; any non-zero length.
+
+    Returns:
+        Unit view up vector in the roll-free plane (or the best available
+        up at the pole).
+    '''
+    view_dir = np.asarray(view_dir, dtype=np.float64)
+    up = np.asarray(current_up, dtype=np.float64)
+    vnorm = float(np.linalg.norm(view_dir))
+    unorm = float(np.linalg.norm(up))
+    if vnorm < 1e-12 or unorm < 1e-12:
+        return np.asarray(current_up, dtype=np.float64).copy()
+    view_dir = view_dir / vnorm
+    up = up / unorm
+    z_dot = float(np.dot(view_dir, WORLD_UP))
+    if abs(z_dot) >= 1.0 - 1e-6:
+        # Pole: the roll is undefined; just orthogonalize current_up
+        # against view_dir and return the best available direction.
+        up_perp = up - np.dot(up, view_dir) * view_dir
+        pnorm = float(np.linalg.norm(up_perp))
+        if pnorm < 1e-12:
+            return up.copy()
+        return up_perp / pnorm
+    # Ideal roll-free up: world Z projected onto the plane perpendicular
+    # to the view direction.
+    ideal = WORLD_UP - z_dot * view_dir
+    ideal = ideal / float(np.linalg.norm(ideal))
+    if float(np.dot(ideal, up)) < 0.0:
+        ideal = -ideal
+    return ideal
+
+
 def _settings_meta(settings: BlockSettings) -> dict:
     '''Scene metadata dict for a single-block (legacy) preview update.'''
     return {
@@ -714,7 +761,8 @@ class PreviewWidget(QtInteractor):
 
         On the first fill the camera fits to the block bounding boxes and
         defaults to a front-facing view. Subsequent calls restore the saved
-        camera position (if any).
+        camera position (if any). The camera restore also re-levels the
+        horizon via roll-free view-up projection.
 
         Args:
             meshes: One pre-tessellated PolyData (or ``None``) per block.
@@ -811,6 +859,7 @@ class PreviewWidget(QtInteractor):
             # whenever camera_set is False, which would yank the view on the
             # first selection.
             self.camera_set = True
+        self.enforce_roll_free_view_up()
         self._refresh_grid_labels()
         self._update_gizmo()
         # Single render for the whole batch: the actor add/remove calls run
@@ -1541,7 +1590,12 @@ class PreviewWidget(QtInteractor):
         self.render()
 
     def _on_camera_interaction(self, *_args: Any) -> None:
-        '''VTK InteractionEvent: re-evaluate the zoom-adaptive axis labels.'''
+        '''VTK InteractionEvent: re-evaluate the zoom-adaptive axis labels.
+
+        Native interaction paths (wheel zoom, right-button drag) cannot leave
+        a rolled horizon behind.
+        '''
+        self.enforce_roll_free_view_up()
         self._refresh_grid_labels()
 
     def _grid_label_multiplier(self, step: float, axis: int) -> int:
@@ -2741,10 +2795,23 @@ class PreviewWidget(QtInteractor):
         horizontal movement turns it around the world Z axis, vertical
         movement tips it up/down. The view up is carried through the
         rotations, so the orbit never rolls the camera and crossing the
-        pole stays continuous.
+        pole stays continuous. Orbiting out of an orthographic face snap
+        restores perspective (zoom-preserving switch) and re-levels the
+        horizon via roll-free view-up projection.
         '''
         camera = self.renderer.GetActiveCamera()
         focal = np.asarray(camera.GetFocalPoint(), dtype=np.float64)
+        if camera.GetParallelProjection():
+            # A manual orbit leaves the ortho face snap: restore perspective
+            # while keeping the apparent size at the focal plane (the exact
+            # inverse of set_axis_view's projection switch).
+            position = np.asarray(camera.GetPosition(), dtype=np.float64)
+            distance = max(float(np.linalg.norm(position - focal)), 1e-9)
+            view_angle = 2.0 * math.degrees(
+                math.atan(camera.GetParallelScale() / distance)
+            )
+            camera.SetViewAngle(view_angle)
+            camera.SetParallelProjection(False)
         offset = np.asarray(camera.GetPosition(), dtype=np.float64) - focal
         up = np.asarray(camera.GetViewUp(), dtype=np.float64)
         width, height = self.size().width(), self.size().height()
@@ -2756,6 +2823,7 @@ class PreviewWidget(QtInteractor):
         camera.SetPosition(*(focal + offset))
         camera.SetFocalPoint(*focal)
         camera.SetViewUp(*up)
+        self.enforce_roll_free_view_up()
         self.renderer.ResetCameraClippingRange()
         self.render()
         self._refresh_grid_labels()
@@ -2785,9 +2853,31 @@ class PreviewWidget(QtInteractor):
         position = np.asarray(camera.GetPosition(), dtype=np.float64)
         camera.SetPosition(*(position + delta))
         camera.SetFocalPoint(*(focal + delta))
+        self.enforce_roll_free_view_up()
         renderer.ResetCameraClippingRange()
         self.render()
         self._refresh_grid_labels()
+
+    # ------------------------------------------------ camera navigation helpers
+    def enforce_roll_free_view_up(self) -> None:
+        '''Re-level the horizon: align the view up with the world Z axis.
+
+        Projects the world Z axis onto the plane perpendicular to the current
+        view direction (see :func:`roll_free_view_up`) and applies it to the
+        active camera. A no-op straight at the pole, where the roll is
+        undefined. Every camera mutation path calls this, so a rolled horizon
+        cannot persist: whatever nudged the view up out of the roll-free plane
+        (a native VTK interaction path included) is corrected on the next
+        camera operation or scene update.
+        '''
+        camera = self.renderer.GetActiveCamera()
+        position = np.asarray(camera.GetPosition(), dtype=np.float64)
+        focal = np.asarray(camera.GetFocalPoint(), dtype=np.float64)
+        up = np.asarray(camera.GetViewUp(), dtype=np.float64)
+        view_dir = focal - position
+        new_up = roll_free_view_up(view_dir, up)
+        if not np.allclose(up, new_up, atol=1e-9):
+            camera.SetViewUp(*new_up)
 
     def set_axis_view(self, axis: str, positive: bool) -> None:
         '''Snap the camera to an orthographic view along a world axis.
@@ -2819,6 +2909,7 @@ class PreviewWidget(QtInteractor):
         camera.SetFocalPoint(*focal)
         up = AXIS_VECTORS['y'] if axis == 'z' else AXIS_VECTORS['z']
         camera.SetViewUp(*up)
+        self.enforce_roll_free_view_up()
         self.renderer.ResetCameraClippingRange()
         self.render()
         self._refresh_grid_labels()

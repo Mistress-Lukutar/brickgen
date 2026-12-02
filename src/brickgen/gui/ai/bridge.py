@@ -792,14 +792,20 @@ class AgentBridge(QObject):
         }
 
     def _do_set_camera(self, preset: str = "fit") -> dict:
-        '''Point the active viewport camera at a standard view.'''
+        '''Point the active viewport camera at a standard view.
+
+        Both iso and fit presets re-level the horizon after resetting; axis
+        presets go through ``set_axis_view`` which enforces internally.
+        '''
         # pyvista plotter stubs confuse mypy (wrapped property setters).
         preview: Any = self._window._active_preview()
         if preset == "iso":
             cast(Any, preview).camera_position = "iso"
             preview.reset_camera()
+            preview.enforce_roll_free_view_up()
         elif preset == "fit":
             preview.reset_camera()
+            preview.enforce_roll_free_view_up()
         elif preset in _CAMERA_AXIS_VIEWS:
             axis, positive = _CAMERA_AXIS_VIEWS[preset]
             preview.set_axis_view(axis, positive)
