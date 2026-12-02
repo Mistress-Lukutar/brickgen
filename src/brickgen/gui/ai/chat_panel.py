@@ -45,6 +45,204 @@ from brickgen.services.ai.chat_models import ChatBook, ChatMessage, Conversation
 logger = logging.getLogger(__name__)
 
 
+# ------------------------------------------------------------------ ToolActivityCard
+
+
+class _ToolRow:
+    '''Internal state for one tool-call row inside a ToolActivityCard.'''
+
+    __slots__ = (
+        "header_btn",
+        "status_label",
+        "body_layout",
+        "args_browser",
+        "result_browser",
+        "image_labels",
+        "call_id",
+        "name",
+        "status",
+    )
+
+    def __init__(
+        self,
+        header_btn: QToolButton,
+        status_label: QLabel,
+        body_layout: QVBoxLayout,
+        args_browser: QTextBrowser,
+    ) -> None:
+        self.header_btn = header_btn
+        self.status_label = status_label
+        self.body_layout = body_layout
+        self.args_browser = args_browser
+        self.result_browser: Optional[QTextBrowser] = None
+        self.image_labels: list[QLabel] = []
+        self.call_id = ""
+        self.name = ""
+        self.status = "pending"  # pending | success | error
+
+
+class ToolActivityCard(QWidget):
+    '''Grouped, collapsible card listing tool calls as rows.
+
+    Used both by the final render and the live streaming area so that
+    streaming looks identical to the final state.
+
+    Args:
+        colors: Dict with keys "window", "base", "mid", "windowtext",
+            "text", "muted", "success", "error" (hex strings).
+        parent: Optional parent widget.
+    '''
+
+    def __init__(self, colors: dict[str, str], parent: QWidget | None = None) -> None:  # noqa: A002
+        super().__init__(parent)
+        self._colors = colors
+        self._rows: dict[str, _ToolRow] = {}
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+
+    # ---------------------------------------------------------- public API
+
+    def add_pending_call(self, call_id: str, name: str, arguments: object) -> None:
+        '''Append a pending tool-call row. No-op if call_id already present.'''
+        if call_id in self._rows:
+            return
+
+        header_frame = QFrame()
+        header_frame.setStyleSheet(
+            f"QFrame {{ border: 1px solid {self._colors['mid']}; "
+            f"border-radius: 8px; background: {self._colors['window']}; }}"
+        )
+        header_layout = QHBoxLayout(header_frame)
+        header_layout.setContentsMargins(6, 4, 6, 4)
+        header_layout.setSpacing(4)
+
+        # Left: checkable arrow button + name. The tool button style MUST be
+        # TextBesideIcon: with the default IconOnly the arrow counts as the
+        # icon and the tool name text is never drawn.
+        arrow_btn = QToolButton()
+        arrow_btn.setCheckable(True)
+        arrow_btn.setChecked(False)
+        arrow_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        arrow_btn.setArrowType(Qt.ArrowType.RightArrow)
+        arrow_btn.setText(f"\u2699\u200b {name}")
+        arrow_btn.setStyleSheet(
+            f"QToolButton {{ text-align: left; font-size: 11pt; "
+            f"background: transparent; border: none; "
+            f"color: {self._colors['windowtext']}; }}"
+        )
+
+        status_label = QLabel("\u2026")
+        status_label.setStyleSheet(f"color: {self._colors['muted']}; font-size: 10pt;")
+        status_label.setAlignment(Qt.AlignmentFlag.AlignRight)
+
+        header_layout.addWidget(arrow_btn)
+        header_layout.addStretch()
+        header_layout.addWidget(status_label)
+
+        # Body (hidden by default)
+        body_widget = QWidget()
+        body_layout = QVBoxLayout(body_widget)
+        body_layout.setContentsMargins(4, 2, 4, 2)
+        body_layout.setSpacing(4)
+
+        args_browser = QTextBrowser()
+        args_browser.setReadOnly(True)
+        md_json = (
+            "```json\n" + json.dumps(arguments, ensure_ascii=False, indent=2) + "\n```"
+        )
+        args_browser.setMarkdown(md_json)
+        args_browser.setStyleSheet(
+            f"background: {self._colors['base']}; border: none; "
+            f"font-size: 10pt; font-family: monospace; "
+            f"color: {self._colors['text']};"
+        )
+        args_browser.setMaximumHeight(140)
+        body_layout.addWidget(args_browser)
+
+        arrow_btn.toggled.connect(body_widget.setVisible)
+        body_widget.setVisible(False)
+
+        layout = self.layout()
+        assert layout is not None
+        layout.addWidget(header_frame)
+        layout.addWidget(body_widget)
+
+        row = _ToolRow(arrow_btn, status_label, body_layout, args_browser)
+        row.call_id = call_id
+        row.name = name
+        self._rows[call_id] = row
+
+    def finish_call(
+        self,
+        call_id: str,
+        name: str,
+        content: str,
+        is_error: bool,
+        image_raws: list[bytes],
+    ) -> None:
+        '''Set status and append result block + images to the row body.
+
+        If the call_id is unknown, first creates a pending row defensively.
+        '''
+        if call_id not in self._rows:
+            self.add_pending_call(call_id, name, {})
+
+        row = self._rows[call_id]
+
+        # Update status indicator
+        if is_error:
+            row.status_label.setText("\u2718")
+            row.status_label.setStyleSheet(
+                f"color: {self._colors['error']}; font-size: 10pt;"
+            )
+        else:
+            row.status_label.setText("\u2714")
+            row.status_label.setStyleSheet(
+                f"color: {self._colors['success']}; font-size: 10pt;"
+            )
+        row.status = "error" if is_error else "success"
+
+        # Result block
+        result_browser = QTextBrowser()
+        result_browser.setReadOnly(True)
+        result_browser.setMarkdown(content if content else "(empty)")
+        result_browser.setStyleSheet(
+            f"background: {self._colors['base']}; border: none; "
+            f"font-size: 10pt; font-family: monospace;"
+        )
+        if is_error:
+            result_browser.setStyleSheet(
+                result_browser.styleSheet() + f"; color: {self._colors['error']};"
+            )
+        result_browser.setMaximumHeight(200)
+        row.body_layout.addWidget(result_browser)
+        row.result_browser = result_browser
+
+        # Image labels (same scale-to-256px logic as _render_tool_result_card)
+        for raw in image_raws:
+            try:
+                pixmap = QPixmap()
+                pixmap.loadFromData(raw)
+                if pixmap.isNull():
+                    continue
+                max_w = 256
+                if pixmap.width() > max_w:
+                    ratio = max_w / pixmap.width()
+                    pixmap = pixmap.scaled(
+                        int(pixmap.width() * ratio),
+                        int(pixmap.height() * ratio),
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                    )
+                img_label = QLabel()
+                img_label.setPixmap(pixmap)
+                row.body_layout.addWidget(img_label)
+                row.image_labels.append(img_label)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 # ------------------------------------------------------------------ signals
 
 
@@ -89,8 +287,12 @@ class ChatPanel(QWidget):
         self._live_reasoning_toggle: Optional[QToolButton] = None
         self._live_reasoning_body: Optional[QTextBrowser] = None
         self._stream_reasoning_text = ""
-        self._live_tools_layout: Optional[QVBoxLayout] = None
-        self._live_browser: Optional[TextBrowserSized] = None
+        self._live_tools_card: Optional[ToolActivityCard] = None
+        self._live_text_browser: Optional[TextBrowserSized] = None
+        self._live_echo_text: Optional[str] = None
+        self._live_conv_id: Optional[str] = None
+        self._live_bubble_frame: Optional[QFrame] = None
+        self._pending_first_refresh: bool = False
         self._busy_sensitive: list[QWidget] = []
         self._confirm_request_id: Optional[str] = None
         self._bubble_wrappers: list[QWidget] = []
@@ -351,22 +553,13 @@ class ChatPanel(QWidget):
         from PySide6.QtGui import QKeyEvent
 
         if isinstance(event, QKeyEvent):
-            if (
-                event.key() in (
-                    QtCoreQt.Key.Key_Return,
-                    QtCoreQt.Key.Key_Enter,
-                )
-                and not (
-                    event.modifiers()
-                    & QtCoreQt.KeyboardModifier.ShiftModifier
-                )
-            ):
+            if event.key() in (
+                QtCoreQt.Key.Key_Return,
+                QtCoreQt.Key.Key_Enter,
+            ) and not (event.modifiers() & QtCoreQt.KeyboardModifier.ShiftModifier):
                 self._on_send_clicked()
                 return
-            if (
-                event.key() == QtCoreQt.Key.Key_Escape
-                and self._edit_target_id
-            ):
+            if event.key() == QtCoreQt.Key.Key_Escape and self._edit_target_id:
                 self.cancel_edit()
                 return
 
@@ -552,6 +745,10 @@ class ChatPanel(QWidget):
         Args:
             payload: {"request_id", "call_id", "name", "arguments"}.
         '''
+        if self._pending_first_refresh:
+            self._pending_first_refresh = False
+            self._refresh_messages()
+
         request_id = payload.get("request_id", "")
         name = payload.get("name", "")
         arguments = payload.get("arguments", {})
@@ -621,6 +818,12 @@ class ChatPanel(QWidget):
             self._live_widget.deleteLater()
             self._live_widget = None
 
+        # State for edit re-anchoring (pending-first-refresh hook).
+        self._live_echo_text = user_text or None
+        self._live_conv_id = self.current_conversation_id()
+        self._pending_first_refresh = True
+
+        # Build an assistant-side container mirroring the final render.
         self._live_widget = QWidget()
         live_layout = QVBoxLayout(self._live_widget)
         live_layout.setContentsMargins(4, 2, 4, 2)
@@ -649,6 +852,29 @@ class ChatPanel(QWidget):
             row_layout.addWidget(frame)
             live_layout.insertWidget(0, row)
 
+        # Assistant-side container (mirrors final render).
+        assistant_container = QWidget()
+        a_layout = QVBoxLayout(assistant_container)
+        a_layout.setContentsMargins(4, 2, 4, 2)
+        a_layout.setSpacing(2)
+
+        # Muted "Assistant" caption label
+        cap_label = QLabel("Assistant")
+        cap_label.setStyleSheet(f"color: {self._col_muted}; font-size: 8pt;")
+        cap_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        a_layout.addWidget(cap_label)
+
+        # Bubble frame (same style as final assistant bubble).
+        bubble_frame = QFrame()
+        bubble_frame.setMaximumWidth(getattr(self, '_last_bubble_max_w', 300))
+        bubble_frame.setStyleSheet(
+            f"QFrame {{ background: {self._col_bubble}; border-radius: 12px; "
+            f"color: {self._col_windowtext}; padding: 8px 12px; }}"
+        )
+        bubble_layout = QVBoxLayout(bubble_frame)
+        bubble_layout.setContentsMargins(0, 0, 0, 0)
+        bubble_layout.setSpacing(4)
+
         # Reasoning: collapsed header shows the latest line; expanding
         # reveals the full dim italic text. Deltas accumulate across the
         # turn (events are per-SSE-chunk deltas, not cumulative text).
@@ -667,7 +893,7 @@ class ChatPanel(QWidget):
         )
         self._live_reasoning_toggle.setVisible(False)
         self._live_reasoning_toggle.toggled.connect(self._on_reasoning_toggled)
-        live_layout.addWidget(self._live_reasoning_toggle)
+        bubble_layout.addWidget(self._live_reasoning_toggle)
 
         self._live_reasoning_body = QTextBrowser()
         self._live_reasoning_body.setReadOnly(True)
@@ -677,26 +903,33 @@ class ChatPanel(QWidget):
             f"font-style: italic; color: {self._col_dim};"
         )
         self._live_reasoning_body.setVisible(False)
-        live_layout.addWidget(self._live_reasoning_body)
+        bubble_layout.addWidget(self._live_reasoning_body)
 
-        # Tool lines layout
-        self._live_tools_layout = QVBoxLayout()
-        self._live_tools_layout.setSpacing(2)
-        live_layout.addLayout(self._live_tools_layout)
-
-        # Main text browser (self-sizing)
-        self._live_browser = TextBrowserSized()
-        self._live_browser.setStyleSheet(
+        # Main text browser (replaces _live_browser).
+        self._live_text_browser = TextBrowserSized()
+        self._live_text_browser.setStyleSheet(
             "background: transparent; border: none; font-size: 11pt;"
         )
-        live_layout.addWidget(self._live_browser)
+        bubble_layout.addWidget(self._live_text_browser)
 
-        # Keep the streaming rows packed at the top while the turn has
-        # produced little content; a layout without a stretch would spread
-        # the few rows over the whole panel height.
+        # Tool activity card (replaces _live_tools_layout).
+        self._live_tools_card = ToolActivityCard(self._tool_card_colors())
+        bubble_layout.addWidget(self._live_tools_card)
+
+        a_layout.addWidget(bubble_frame)
+
+        # Trailing stretch at the container level.
+        a_layout.addStretch()
+
+        # Insert assistant container + live widget before layout stretch.
+        live_layout.addWidget(assistant_container)
         live_layout.addStretch(1)
 
-        # Insert after the last message widget (before stretch)
+        # Register the live bubble frame for width tracking.
+        self._live_bubble_frame = bubble_frame
+        self._bubble_wrappers.append(self._live_bubble_frame)
+
+        # Insert after the last message widget (before stretch).
         self.messages_layout.insertWidget(
             self.messages_layout.count() - 1, self._live_widget
         )
@@ -704,10 +937,14 @@ class ChatPanel(QWidget):
 
     def stream_token(self, text: str) -> None:
         '''Accumulate token text into the live browser.'''
-        if self._live_browser is None:
+        if self._pending_first_refresh:
+            self._pending_first_refresh = False
+            self._refresh_messages()
+
+        if self._live_text_browser is None:
             return
         self._stream_text += text
-        self._live_browser.setMarkdown(self._stream_text)
+        self._live_text_browser.setMarkdown(self._stream_text)
 
     def _on_reasoning_toggled(self, checked: bool) -> None:
         '''Expand/collapse the reasoning body and flip the arrow.'''
@@ -724,6 +961,10 @@ class ChatPanel(QWidget):
         Args:
             text: New reasoning chunk (a delta, not the full text).
         '''
+        if self._pending_first_refresh:
+            self._pending_first_refresh = False
+            self._refresh_messages()
+
         if self._live_reasoning_toggle is None or self._live_reasoning_body is None:
             return
         self._stream_reasoning_text += text
@@ -740,15 +981,14 @@ class ChatPanel(QWidget):
         self._live_reasoning_toggle.setVisible(True)
 
     def stream_tool_start(self, call_id: str, name: str, arguments: object) -> None:
-        '''Add a tool-start line to the live tools layout.'''
-        if self._live_tools_layout is None:
+        '''Add a tool-start line to the live tools card.'''
+        if self._pending_first_refresh:
+            self._pending_first_refresh = False
+            self._refresh_messages()
+
+        if self._live_tools_card is None:
             return
-        args_str = json.dumps(arguments, ensure_ascii=False, separators=(",", ":"))
-        short = args_str[:40]
-        label = QLabel(f"\u2699\u200b {name} ({short})")
-        label.setProperty("call_id", call_id)
-        label.setStyleSheet(f"color: {self._col_muted}; font-size: 10pt;")
-        self._live_tools_layout.addWidget(label)  # BUG FIX: was missing
+        self._live_tools_card.add_pending_call(call_id, name, arguments)
 
     def stream_tool_result(
         self,
@@ -758,14 +998,12 @@ class ChatPanel(QWidget):
         is_error: bool,
         images: list,
     ) -> None:
-        '''Replace the matching tool_start line with a result indicator.
+        '''Replace the matching tool_start with a result indicator.
 
         Also decodes event ``images`` (``[(mime, b64), ...]``) into the
         preview cache so a later :meth:`refresh` can show them.
         '''
-        if self._live_tools_layout is None:
-            return
-        # BUG FIX: cache images FIRST, then update label (was early-returning)
+        # Cache images FIRST (same as before).
         raws: list[bytes] = []
         for _mime, data_b64 in images or []:
             try:
@@ -775,35 +1013,65 @@ class ChatPanel(QWidget):
         if raws:
             self._image_cache[call_id] = raws
 
-        prefix = "\u2714" if not is_error else "\u2718"
-        color = self._col_error if is_error else self._col_success
-        for i in range(self._live_tools_layout.count()):
-            item = self._live_tools_layout.itemAt(i)
-            if item is None:
-                continue
-            lbl = item.widget()
-            if isinstance(lbl, QLabel) and lbl.property("call_id") == call_id:
-                lbl.setText(f"{prefix} {name}")
-                lbl.setStyleSheet(f"color: {color}; font-size: 10pt;")
-                return
+        if self._pending_first_refresh:
+            self._pending_first_refresh = False
+            self._refresh_messages()
+
+        if self._live_tools_card is None:
+            return
+        self._live_tools_card.finish_call(
+            call_id, name, content, is_error, self._image_cache.get(call_id, [])
+        )
 
     def stream_end(self) -> None:
         '''Remove the live widget entirely and scroll to bottom.'''
         if self._live_widget is not None:
+            # Remove from bubble_wrappers by identity so width tracking stops.
+            if (
+                self._live_bubble_frame is not None
+                and self._live_bubble_frame in self._bubble_wrappers
+            ):
+                self._bubble_wrappers.remove(self._live_bubble_frame)
             self._live_widget.setParent(None)
             self._live_widget.deleteLater()
             self._live_widget = None
+        self._live_tools_card = None
+        self._live_text_browser = None
+        self._live_echo_text = None
+        self._live_conv_id = None
+        self._live_bubble_frame = None
+        self._pending_first_refresh = False
         self._scroll_to_bottom()
 
     def live_text(self) -> str:
         '''Return the concatenated streamed assistant text so far.'''
         return self._stream_text
 
+    # ------------------------------------------------------ colors helper
+
+    def _tool_card_colors(self) -> dict[str, str]:
+        '''Build the 8-key colors dict for ToolActivityCard instances.'''
+        return {
+            "window": self._col_window,
+            "base": self._col_base,
+            "mid": self._col_mid,
+            "windowtext": self._col_windowtext,
+            "text": self._col_text,
+            "muted": self._col_muted,
+            "success": self._col_success,
+            "error": self._col_error,
+        }
+
     # --------------------------------------------------------- message refresh
 
     def _refresh_messages(self) -> None:
         '''Rebuild message widgets from the active conversation.'''
         cid = self.current_conversation_id()
+
+        # Hide live widget when it belongs to another conversation (or no cid).
+        if self._live_widget is not None and self._live_conv_id != cid:
+            self._live_widget.setVisible(False)
+
         if not cid or self._book is None:
             self._hint_label.setVisible(True)
             self._clear_message_widgets()
@@ -821,14 +1089,67 @@ class ChatPanel(QWidget):
             self._clear_message_widgets()
             return
 
+        # Live-widget discipline: hide if live belongs to another conv, or
+        # if the last message matches the echo text (live bubble represents it).
+        if self._live_widget is not None and self._live_conv_id != cid:
+            self._live_widget.setVisible(False)
+        elif self._live_widget is not None and messages and messages[-1].role == "user":
+            last_msg = messages[-1]
+            last_text = next(
+                (p.get("text", "") for p in last_msg.parts if p.get("type") == "text"),
+                "",
+            )
+            if last_text == self._live_echo_text:
+                # Render all messages EXCEPT the last one (live echo bubble).
+                render_msgs = messages[:-1]
+            else:
+                render_msgs = messages
+        else:
+            render_msgs = messages
+
         self._hint_label.setVisible(False)
         self._clear_message_widgets()
         self._busy_sensitive = []
         self._bubble_wrappers.clear()
 
+        # Re-attach the live bubble frame so width tracking works mid-stream.
+        if self._live_bubble_frame is not None:
+            self._bubble_wrappers.append(self._live_bubble_frame)
+
+        # Pre-pass: build call_id -> result mapping and claimed set.
+        results_by_call_id: dict[str, dict] = {}
+        claimed_call_ids: set[str] = set()
         for msg in messages:
-            widget = self._render_message(msg, conv)
-            self.messages_layout.insertWidget(self.messages_layout.count() - 1, widget)
+            if msg.role == "tool":
+                for part in msg.parts:
+                    if part.get("type") == "tool_result":
+                        cid_key = part.get("call_id", "")
+                        if cid_key:
+                            results_by_call_id.setdefault(cid_key, part)
+            elif msg.role == "assistant":
+                for part in msg.parts:
+                    if part.get("type") == "tool_call":
+                        claimed_call_ids.add(part.get("call_id", ""))
+
+        for msg in render_msgs:
+            # Skip tool messages whose call_id was claimed (merged into assistant).
+            if msg.role == "tool":
+                first_result = next(
+                    (p for p in msg.parts if p.get("type") == "tool_result"),
+                    None,
+                )
+                if first_result and first_result.get("call_id", "") in claimed_call_ids:
+                    continue
+
+            # Recompute anchor per iteration so each insertWidget lands before
+            # the live widget (which shifts right after every insertion).
+            if self._live_widget is not None and not self._live_widget.isHidden():
+                insert_idx = self.messages_layout.indexOf(self._live_widget)
+            else:
+                insert_idx = self.messages_layout.count() - 1
+
+            widget = self._render_message(msg, conv, results_by_call_id)
+            self.messages_layout.insertWidget(insert_idx, widget)
 
         self._update_bubble_widths()
         self._scroll_to_bottom()
@@ -837,14 +1158,20 @@ class ChatPanel(QWidget):
         '''Remove all message widgets from the layout (keep hint + stretch).
 
         Iterates backwards: ``setParent(None)`` removes the layout item,
-        which would shift the indices of a forward loop.
+        which would shift the indices of a forward loop. Also skips the
+        live widget so a mid-stream refresh never destroys it.
         '''
         for i in reversed(range(self.messages_layout.count())):
             item = self.messages_layout.itemAt(i)
             if item is None:
                 continue
             w = item.widget()
-            if w is None or w is self._hint_label or w is self._hint_stretch:
+            if (
+                w is None
+                or w is self._hint_label
+                or w is self._hint_stretch
+                or w is self._live_widget
+            ):
                 continue
             w.setParent(None)
             w.deleteLater()
@@ -905,9 +1232,22 @@ class ChatPanel(QWidget):
 
     # ------------------------------------------------------ message rendering
 
-    def _render_message(self, msg: ChatMessage, conv: Conversation) -> QWidget:
+    def _render_message(
+        self,
+        msg: ChatMessage,
+        conv: Conversation,
+        results_by_call_id: dict[str, dict] | None = None,
+    ) -> QWidget:
         '''Render one message as a messenger-style bubble container.
-        Returns the widget.'''
+
+        Args:
+            msg: The chat message to render.
+            conv: Parent conversation (for version info).
+            results_by_call_id: Pre-pass mapping from call_id to tool_result
+                parts (used by assistant messages to merge call+result).
+        Returns:
+            The widget.
+        '''
         is_user = msg.role == "user"
 
         # Column: role caption, bubble row, action row (user only).
@@ -919,9 +1259,7 @@ class ChatPanel(QWidget):
         # Extra viewport height must not inflate message rows: Fixed keeps
         # each container at its natural content height (bubbles otherwise
         # stretch across the whole panel when the conversation is short).
-        container.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
-        )
+        container.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
         # Role caption (tiny label above bubble, aligned with it)
         role_label = QLabel(self._role_caption(msg.role))
@@ -948,21 +1286,57 @@ class ChatPanel(QWidget):
         bubble_layout.setSpacing(4)
 
         # Parts inside bubble
-        for part in msg.parts:
-            ptype = part.get("type", "")
-            if ptype == "text":
-                browser = TextBrowserSized()
-                browser.setMarkdown(part["text"])
-                browser.setStyleSheet(
-                    "background: transparent; border: none; font-size: 11pt;"
-                )
-                bubble_layout.addWidget(browser)
-            elif ptype == "tool_call":
-                card = self._render_tool_call_card(part, dark=True)
+        if msg.role == "assistant" and results_by_call_id is not None:
+            # Assistant: render text parts + ONE ToolActivityCard.
+            tool_call_parts = [p for p in msg.parts if p.get("type") == "tool_call"]
+            for part in msg.parts:
+                ptype = part.get("type", "")
+                if ptype == "text":
+                    browser = TextBrowserSized()
+                    browser.setMarkdown(part["text"])
+                    browser.setStyleSheet(
+                        "background: transparent; border: none; font-size: 11pt;"
+                    )
+                    bubble_layout.addWidget(browser)
+            if tool_call_parts:
+                card = ToolActivityCard(self._tool_card_colors())
+                for p in tool_call_parts:
+                    call_id = p.get("call_id", "")
+                    name = p.get("name", "")
+                    arguments = p.get("arguments", {})
+                    card.add_pending_call(call_id, name, arguments)
+                    if call_id in results_by_call_id:
+                        rp = results_by_call_id[call_id]
+                        card.finish_call(
+                            call_id,
+                            name,
+                            rp.get("content", ""),
+                            rp.get("is_error", False),
+                            self._image_cache.get(call_id, []),
+                        )
                 bubble_layout.addWidget(card)
-            elif ptype == "tool_result":
-                card = self._render_tool_result_card(part, dark=True)
-                bubble_layout.addWidget(card)
+            # Defensive legacy path: keep existing tool_result branch.
+            for part in msg.parts:
+                if part.get("type") == "tool_result":
+                    legacy_card = self._render_tool_result_card(part, dark=True)
+                    bubble_layout.addWidget(legacy_card)
+        else:
+            # Original loop for user messages and non-assistant roles.
+            for part in msg.parts:
+                ptype = part.get("type", "")
+                if ptype == "text":
+                    browser = TextBrowserSized()
+                    browser.setMarkdown(part["text"])
+                    browser.setStyleSheet(
+                        "background: transparent; border: none; font-size: 11pt;"
+                    )
+                    bubble_layout.addWidget(browser)
+                elif ptype == "tool_call":
+                    legacy_card = self._render_tool_call_card(part, dark=True)
+                    bubble_layout.addWidget(legacy_card)
+                elif ptype == "tool_result":
+                    legacy_card = self._render_tool_result_card(part, dark=True)
+                    bubble_layout.addWidget(legacy_card)
 
         bubble_row = QHBoxLayout()
         bubble_row.setContentsMargins(0, 0, 0, 0)
