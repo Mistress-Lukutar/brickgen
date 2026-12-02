@@ -91,7 +91,7 @@ def test_engine_runs_turn_and_emits_events(monkeypatch: pytest.MonkeyPatch) -> N
         engine.run_turn(book, conversation.id, 'Hello', _params())
         assert _pump(app, lambda: bool(finished))
         assert finished == ['done']
-        assert [name for name, _ in events] == ['token', 'turn_done']
+        assert [name for name, _ in events] == ['assistant_start', 'token', 'turn_done']
         assert [m.role for m in conversation.active_messages()] == ['user', 'assistant']
         assert engine.busy is False
     finally:
@@ -151,8 +151,14 @@ def test_engine_tool_turn_with_bridge_stub(monkeypatch: pytest.MonkeyPatch) -> N
         assert _pump(app, lambda: bool(finished))
 
         names = [name for name, _ in events]
-        assert names == ['tool_start', 'tool_result', 'turn_done']
-        tool_result = events[1][1]
+        assert names == [
+            'assistant_start',
+            'tool_start',
+            'tool_result',
+            'assistant_start',
+            'turn_done',
+        ]
+        tool_result = events[2][1]
         assert "'blocks'" in tool_result['content']
     finally:
         engine.shutdown()

@@ -22,6 +22,7 @@ from brickgen.services.ai.llm.types import (
     AiProtocol,
     Endpoint,
     ImagePart,
+    ReasoningDelta,
     StopReason,
     TextDelta,
     TextPart,
@@ -88,6 +89,7 @@ async def test_text_turn_persists_messages(book, monkeypatch) -> None:
         service.run_message_turn(book, book.conversations[0].id, "Hi", _params())
     )
     assert events == [
+        ("assistant_start", {}),
         ("token", {"text": "Hello!"}),
         (
             "turn_done",
@@ -134,7 +136,14 @@ async def test_tool_call_loop_then_completion(book, monkeypatch) -> None:
         service.run_message_turn(book, book.conversations[0].id, "Look", _params())
     )
     names = [name for name, _payload in events]
-    assert names == ["tool_start", "tool_result", "token", "turn_done"]
+    assert names == [
+        "assistant_start",
+        "tool_start",
+        "tool_result",
+        "assistant_start",
+        "token",
+        "turn_done",
+    ]
     assert calls == [{"index": 0}]
 
     conversation = book.conversations[0]
@@ -174,7 +183,12 @@ async def test_destructive_tool_pauses_until_confirmed(book, monkeypatch) -> Non
     events = await _collect(
         service.run_message_turn(book, conversation.id, "rm", _params())
     )
-    assert [name for name, _ in events] == ["tool_start", "tool_confirm"]
+    expected_names = [
+        "assistant_start",
+        "tool_start",
+        "tool_confirm",
+    ]
+    assert [name for name, _ in events] == expected_names
     assert executed == []
     pending = service.pending_confirmation(conversation.id)
     assert pending is not None and pending.tool_name == "remove_blocks"
@@ -377,3 +391,136 @@ async def test_executor_error_becomes_error_result(book, monkeypatch) -> None:
     assert "cannot do that" in results[0]["content"]
     assert "internal error" in results[1]["content"]
     assert "unknown tool" in results[2]["content"]
+
+
+async def test_assistant_start_per_iteration(book, monkeypatch) -> None:
+    '''Each iteration emits assistant_start as the very first event.'''
+    fake = FakeClient(
+        [
+            [ToolCallsReady([ToolCall("c1", "get_blocks", "{}")])],
+            [TextDelta("done"), _stop()],
+        ]
+    )
+
+    def executor(args, ctx):
+        return "ok"
+
+    registry = {
+        "get_blocks": ToolDef(
+            name="get_blocks",
+            description="d",
+            parameters_json_schema={"type": "object"},
+            executor=executor,
+        )
+    }
+    service = _make_service(monkeypatch, fake, registry)
+    events = await _collect(
+        service.run_message_turn(book, book.conversations[0].id, "go", _params())
+    )
+    names = [name for name, _ in events]
+    # Two iterations → two assistant_start events.
+    start_indices = [i for i, n in enumerate(names) if n == "assistant_start"]
+    assert len(start_indices) == 2
+    # Each assistant_start is immediately followed by the first content event.
+    assert names[start_indices[0] + 1] == "tool_start"
+    assert names[start_indices[1] + 1] == "token"
+
+
+async def test_reasoning_persisted_as_part(book, monkeypatch) -> None:
+    '''Reasoning deltas are accumulated and stored as a reasoning part.'''
+    fake = FakeClient(
+        [
+            [
+                ReasoningDelta("thinking..."),
+                TextDelta("Answer"),
+                _stop(),
+            ]
+        ]
+    )
+    service = _make_service(monkeypatch, fake, {})
+    await _collect(
+        service.run_message_turn(book, book.conversations[0].id, "Hi", _params())
+    )
+    conv = book.conversations[0]
+    assistant_msg = [m for m in conv.active_messages() if m.role == "assistant"][0]
+    assert assistant_msg.parts == [
+        {"type": "reasoning", "text": "thinking..."},
+        {"type": "text", "text": "Answer"},
+    ]
+
+
+async def test_reasoning_persisted_with_tool_calls(book, monkeypatch) -> None:
+    '''Reasoning from a tool-call iteration is stored; next iteration resets.'''
+
+    def executor(args, ctx):
+        return "ok"
+
+    registry = {
+        "get_blocks": ToolDef(
+            name="get_blocks",
+            description="d",
+            parameters_json_schema={"type": "object"},
+            executor=executor,
+        )
+    }
+    fake = FakeClient(
+        [
+            [
+                ReasoningDelta("hmm"),
+                ToolCallsReady([ToolCall("c1", "get_blocks", "{}")]),
+            ],
+            [TextDelta("Done."), _stop()],
+        ]
+    )
+    service = _make_service(monkeypatch, fake, registry)
+    await _collect(
+        service.run_message_turn(book, book.conversations[0].id, "go", _params())
+    )
+    conv = book.conversations[0]
+    assistant_msgs = [m for m in conv.active_messages() if m.role == "assistant"]
+    # First assistant message: reasoning + tool_call part.
+    first_parts = assistant_msgs[0].parts
+    assert first_parts[0]["type"] == "reasoning"
+    assert first_parts[0]["text"] == "hmm"
+    assert first_parts[1]["type"] == "tool_call"
+    # Second assistant message: no reasoning (reset per iteration).
+    second_parts = assistant_msgs[1].parts
+    assert not any(p.get("type") == "reasoning" for p in second_parts)
+
+
+async def test_replay_omits_reasoning_parts(book, monkeypatch) -> None:
+    '''Reasoning parts are display-only and excluded from LLM replay.'''
+    conv = book.conversations[0]
+    conv.add_message(
+        "assistant",
+        [
+            {"type": "reasoning", "text": "thinking content"},
+            {"type": "text", "text": "Answer"},
+        ],
+    )
+    fake = FakeClient([[_stop()]])
+    service = _make_service(monkeypatch, fake, {})
+    await _collect(
+        service.run_message_turn(book, conv.id, "again", _params())
+    )
+    first_request = fake.requests[0]
+    assistant_parts = [
+        part
+        for turn in first_request.turns
+        if turn.role == "assistant"
+        for part in turn.parts
+    ]
+    # Should contain TextPart("Answer") but no reasoning text.
+    text_parts = [p for p in assistant_parts if isinstance(p, TextPart)]
+    assert any(p.text == "Answer" for p in text_parts)
+    has_reasoning = any(
+        "thinking content" in getattr(p, "text", "") for p in assistant_parts
+    )
+    assert not has_reasoning
+
+
+async def test_system_prompt_mentions_parallel_calls() -> None:
+    '''The system prompt includes the parallel-calls bullet.'''
+    service = AgentService(registry={})
+    prompt = service._build_system_prompt()
+    assert "parallel" in prompt.lower()

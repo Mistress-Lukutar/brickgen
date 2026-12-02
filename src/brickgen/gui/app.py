@@ -3,7 +3,7 @@ File:   app.py
 Brief:  BrickGen PySide6 main window: project scene, parameters, template library.
 Author: Mistress-Lukutar
 Date:   2026-12-02
-Version: v1.1.1
+Version: v1.2.0
 '''
 
 from __future__ import annotations
@@ -357,9 +357,6 @@ class MainWindow(QMainWindow):
         self._chat_panel.edit_requested.connect(self._on_chat_edit)
         self._chat_panel.retry_requested.connect(self._on_chat_retry)
         self._chat_panel.version_selected.connect(self._on_chat_version)
-        self._chat_panel.conversation_switched.connect(
-            lambda _cid: self._chat_panel.refresh()
-        )
         self._chat_panel.conversation_created.connect(self._on_chat_created)
         self._chat_panel.conversation_deleted.connect(self._on_chat_deleted)
         self._chat_panel.confirm_resolved.connect(self._on_chat_confirm)
@@ -547,13 +544,13 @@ class MainWindow(QMainWindow):
             )
         elif name == 'tool_confirm':
             self._chat_panel.show_confirm(data)
+        elif name == 'assistant_start':
+            self._chat_panel.stream_assistant_start()
         elif name == 'turn_done':
             self._chat_panel.stream_end()
-            self._chat_panel.refresh()
         elif name == 'error':
             self._chat_panel.show_error(str(data.get('message', 'unknown agent error')))
             self._chat_panel.stream_end()
-            self._chat_panel.refresh()
 
     def _on_agent_turn_finished(self, status: str) -> None:
         '''Busy flag off; a stopped turn leaves the live bubble behind.
@@ -564,7 +561,6 @@ class MainWindow(QMainWindow):
         self._chat_panel.set_busy(False)
         if status == 'stopped':
             self._chat_panel.stream_end()
-            self._chat_panel.refresh()
         deferred = self._deferred_confirm
         if deferred is not None:
             self._deferred_confirm = None

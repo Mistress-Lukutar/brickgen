@@ -3,13 +3,15 @@ File:   service.py
 Brief:  Agent loop: streams from the LLM, executes tools, manages history.
 Author: Mistress-Lukutar
 Date:   2026-12-02
-Version: v1.1.1
+Version: v1.2.0
 
 Port of the synth-gallery ``AiChatService`` loop, bound to the project
 chat tree (``services.ai.chat_models``) instead of a database.  The loop
 is an async generator yielding ``(event_name, payload)`` tuples:
-``token`` / ``reasoning`` / ``tool_start`` / ``tool_result`` /
-``tool_confirm`` / ``turn_done`` / ``error``.
+``assistant_start`` / ``token`` / ``reasoning`` / ``tool_start`` /
+``tool_result`` / ``tool_confirm`` / ``turn_done`` / ``error``.
+Reasoning deltas are accumulated per iteration and persisted as a
+``{"type": "reasoning"}`` part (display-only; skipped by replay).
 '''
 
 from __future__ import annotations
@@ -77,6 +79,10 @@ Scene conventions:
 SYSTEM_PROMPT_FOOTER = """\
 House rules:
 - Inspect the scene (get_blocks / get_assembly) before mutating it.
+- You may issue several INDEPENDENT tool calls in a single response
+  (parallel calls); do so whenever the calls do not depend on each
+  other instead of one call at a time — it is much faster. Calls that
+  depend on earlier results must wait for those results.
 - Make one coherent change at a time and verify with screenshot when it
   matters visually.
 - Destructive tools ask the user for confirmation; if the user denies an
@@ -293,6 +299,7 @@ class AgentService:
         conversation = self._require_conversation(book, conversation_id)
         self._vision_enabled = bool(getattr(params, "vision", False))
         accumulated = ""
+        reasoning_acc = ""
         text_persisted = True
         usage_input = 0
         usage_output = 0
@@ -300,6 +307,7 @@ class AgentService:
         interrupted = False
         try:
             for _iteration in range(self.MAX_TOOL_ITERATIONS):
+                yield ("assistant_start", {})
                 request = ChatRequest(
                     endpoint=params.endpoint,
                     system_prompt=self._build_system_prompt(),
@@ -312,6 +320,7 @@ class AgentService:
                 )
 
                 accumulated = ""
+                reasoning_acc = ""
                 text_persisted = True
                 stream_error: Optional[StreamError] = None
                 calls_ready: Optional[ToolCallsReady] = None
@@ -326,6 +335,7 @@ class AgentService:
                             text_persisted = False
                             yield ("token", {"text": event.text})
                         elif isinstance(event, ReasoningDelta):
+                            reasoning_acc += event.text
                             yield ("reasoning", {"text": event.text})
                         elif isinstance(event, ToolCallsReady):
                             calls_ready = event
@@ -351,12 +361,14 @@ class AgentService:
 
                 if stream_error is not None:
                     yield ("error", {"message": stream_error.message})
-                    self._persist_text(conversation, accumulated)
+                    self._persist_text(conversation, accumulated, reasoning_acc)
                     text_persisted = True
                     return
 
                 if calls_ready is not None:
-                    self._persist_assistant_tool_calls(conversation, calls_ready)
+                    self._persist_assistant_tool_calls(
+                        conversation, calls_ready, reasoning_acc
+                    )
                     text_persisted = True
                     paused = False
                     async for event in self._execute_tool_calls(
@@ -370,7 +382,7 @@ class AgentService:
                     continue
 
                 if stop is not None and stop.stop_reason == StopReason.TOOL_USE:
-                    self._persist_text(conversation, accumulated)
+                    self._persist_text(conversation, accumulated, reasoning_acc)
                     text_persisted = True
                     yield (
                         "error",
@@ -378,7 +390,7 @@ class AgentService:
                     )
                     return
 
-                self._persist_text(conversation, accumulated)
+                self._persist_text(conversation, accumulated, reasoning_acc)
                 text_persisted = True
                 usage = (
                     {"input_tokens": usage_input, "output_tokens": usage_output}
@@ -398,7 +410,9 @@ class AgentService:
 
             # Iteration cap exhausted.
             yield ("error", {"message": "tool iteration limit reached"})
-            self._persist_text(conversation, "(stopped after tool iteration limit)")
+            self._persist_text(
+                conversation, "(stopped after tool iteration limit)", reasoning_acc
+            )
             text_persisted = True
         except (GeneratorExit, asyncio.CancelledError):
             interrupted = True
@@ -406,7 +420,7 @@ class AgentService:
         finally:
             if interrupted and not text_persisted and accumulated:
                 try:
-                    self._persist_text(conversation, accumulated)
+                    self._persist_text(conversation, accumulated, reasoning_acc)
                 except Exception:  # noqa: BLE001 - best effort on cancel
                     logger.exception("failed to persist partial assistant message")
 
@@ -585,10 +599,18 @@ class AgentService:
         return raw
 
     def _persist_assistant_tool_calls(
-        self, conversation: Conversation, calls_ready: ToolCallsReady
+        self,
+        conversation: Conversation,
+        calls_ready: ToolCallsReady,
+        reasoning_text: str = "",
     ) -> None:
-        '''Store the assistant message carrying text and tool calls.'''
+        '''Store the assistant message carrying text and tool calls.
+
+        Reasoning parts are display-only and skipped by ``_turns_from_messages``.
+        '''
         parts: list[dict] = []
+        if reasoning_text.strip():
+            parts.append({"type": "reasoning", "text": reasoning_text})
         if calls_ready.text:
             parts.append({"type": "text", "text": calls_ready.text})
         for call in calls_ready.tool_calls:
@@ -606,10 +628,17 @@ class AgentService:
         conversation.add_message("assistant", parts)
 
     @staticmethod
-    def _persist_text(conversation: Conversation, text: str) -> None:
-        '''Store an assistant text message (no-op for empty text).'''
+    def _persist_text(
+        conversation: Conversation, text: str, reasoning_text: str = ""
+    ) -> None:
+        '''Store an assistant text message (no-op when both are blank).'''
+        parts: list[dict] = []
+        if reasoning_text.strip():
+            parts.append({"type": "reasoning", "text": reasoning_text})
         if text:
-            conversation.add_message("assistant", [{"type": "text", "text": text}])
+            parts.append({"type": "text", "text": text})
+        if parts:
+            conversation.add_message("assistant", parts)
 
     # ------------------------------------------------------ history replay
 

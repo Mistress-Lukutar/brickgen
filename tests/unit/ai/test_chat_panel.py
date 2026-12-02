@@ -1,10 +1,10 @@
 '''
 File:   ai/test_chat_panel.py
-Brief:  Regression tests for the AI chat panel (ToolActivityCard, message
-        rendering dedup, streaming parity, edit re-anchoring).
+Brief:  Regression tests for the AI chat panel (ToolActivityCard, unified
+        TurnCard rendering, streaming parity, edit re-anchoring).
 Author: Mistress-Lukutar
 Date:   2026-12-02
-Version: v1.1.1
+Version: v1.3.0
 '''
 
 from __future__ import annotations
@@ -15,11 +15,17 @@ from collections.abc import Iterator
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QLabel,
+    QTextBrowser,
+    QToolButton,
+)
 
 from brickgen.gui.ai.chat_panel import (  # noqa: E402
     ChatPanel,
     ToolActivityCard,
+    TurnCard,
 )
 from brickgen.services.ai.chat_models import (  # noqa: E402
     ChatBook,
@@ -295,109 +301,83 @@ def test_orphan_tool_message_renders_standalone(panel: ChatPanel) -> None:
     assert tool_count >= 1
 
 
-def test_refresh_mid_stream_keeps_live_and_skips_echo(panel: ChatPanel) -> None:
-    '''stream_reset("hi") + conv.add_message(user, "hi") + stream_token("hel").
+def test_two_turns_two_cards(panel: ChatPanel) -> None:
+    '''THE regression test for the merged-stream bug.
 
-    Asserts:
-    - _live_widget still has a parent (not destroyed).
-    - Layout order: hint_label, prior_msg_container(s), _live_widget, stretch.
-    - The new "hi" user message is NOT rendered as a separate bubble.
+    Two assistant turns streamed incrementally; after stream_end() exactly
+    two TurnCard instances sit in the layout — no duplication, no merging.
     '''
     book = ChatBook()
-    conv = book.create_conversation("mid-stream")
-
-    # Add one prior user message to the conversation (simulates service persisting it).
+    conv = book.create_conversation("two-turns")
     conv.add_message("user", [{"type": "text", "text": "hi"}])
-
     panel.set_book(book)
-    QApplication.processEvents()
+    panel.set_busy(True)
 
-    layout_before = _layout_widgets(panel.messages_layout)
-    non_excluded_before = [
-        w
-        for w in layout_before
-        if w is not panel._hint_label and w is not panel._hint_stretch
-    ]
-    assert len(non_excluded_before) == 1  # just the prior user bubble
+    # --- First turn ---
+    panel.stream_reset()
+    panel.stream_assistant_start()
+    panel.stream_reasoning("thinking line")
+    panel.stream_token("iter one ")
+    panel.stream_tool_start("c1", "get_blocks", {})
+    panel.stream_tool_result("c1", "get_blocks", "ok", False, [])
 
-    # --- Start streaming ---
-    panel.stream_reset("hi")
-    QApplication.processEvents()
+    # --- Second turn ---
+    panel.stream_assistant_start()
+    panel.stream_token("iter two final")
+    panel.stream_end()
 
-    # _pending_first_refresh should be True.
-    assert panel._pending_first_refresh is True
+    assert panel._live_group is None
+    assert panel._live_active is False
 
-    # _live_widget must exist and have a parent in the layout.
-    assert panel._live_widget is not None
-    live_parent = panel._live_widget.parent()
-    assert live_parent is not None  # has a parent (not destroyed)
+    layout_widgets = _layout_widgets(panel.messages_layout)
+    turn_cards = [w for w in layout_widgets if isinstance(w, TurnCard)]
+    assert len(turn_cards) == 2
 
-    # --- Simulate service persisting user message via conv.add_message ---
-    conv.add_message("user", [{"type": "text", "text": "hi"}])
+    # Card texts: first contains "iter one" and NOT "iter two", second vice versa.
+    card1_md = turn_cards[0]._text_browser.toMarkdown()
+    card2_md = turn_cards[1]._text_browser.toMarkdown()
+    assert "iter one" in card1_md
+    assert "iter two final" not in card1_md
+    assert "iter two final" in card2_md
+    assert "iter one" not in card2_md
 
-    # --- stream_token fires the pending-first-refresh ---
-    panel.stream_token("hel")
-    QApplication.processEvents()
+    # First card has reasoning body with "thinking line", second has no reasoning.
+    assert turn_cards[0]._reasoning_body is not None
+    assert "thinking line" in turn_cards[0]._reasoning_body.toPlainText()
+    assert turn_cards[1]._reasoning_body is None
 
-    # _pending_first_refresh should now be False.
-    assert panel._pending_first_refresh is False
+    # First card has tool row ✔, second has no tool card.
+    assert turn_cards[0]._tool_card is not None
+    assert len(turn_cards[0]._tool_card._rows) == 1
+    assert turn_cards[1]._tool_card is None
 
-    # _live_widget must STILL have a parent (no RuntimeError on next call).
-    assert panel._live_widget is not None
-    assert panel._live_widget.parent() is not None
-
-    # Verify layout order: hint_label, prior_msg_container(s), _live_widget, stretch.
-    layout_after = _layout_widgets(panel.messages_layout)
-    live_idx = None
-    for i, w in enumerate(layout_after):
-        if w is panel._live_widget:
-            live_idx = i
-            break
-    assert live_idx is not None
-
-    # Everything before live_idx should be the prior user bubble.
-    items_before_live = [
-        w
-        for w in layout_after[:live_idx]
-        if w is not panel._hint_label and w is not panel._hint_stretch
-    ]
-    assert len(items_before_live) == 1  # just the prior message container
-
-    # The new "hi" echo is NOT rendered as a separate bubble — the live widget
-    # represents it.
-    all_texts = _collect_label_texts(layout_after)
-    # There should be exactly one "You" caption (from the prior message), not two.
-    you_count = sum(1 for t in all_texts if t == "You")
-    assert you_count == 1
-
-    # A subsequent stream_token("lo") must work without RuntimeError.
-    panel.stream_token("lo")
-    QApplication.processEvents()
-    assert panel._live_widget is not None
-    assert panel._live_widget.parent() is not None
+    # A second stream_reset() call directly after does not raise.
+    panel.stream_reset()
 
 
-def test_stream_end_clears_live_state(panel: ChatPanel) -> None:
-    '''After streaming (start/tool_start/tool_result) then stream_end():
+def test_stream_end_no_rerender_needed(panel: ChatPanel) -> None:
+    '''Same streaming as (1) but also persist equivalent book state first.
 
-    _live_widget, _live_tools_card, _live_text_browser, _live_echo_text,
-    _live_conv_id, _pending_first_refresh are all None/False; a following
-    refresh() renders the final merged card.
+    After stream_end(), calling refresh() yields exactly the same TurnCard
+    count and content — parity of live vs book rendering.
     '''
     book = ChatBook()
-    conv = book.create_conversation("stream-end")
+    conv = book.create_conversation("parity")
+    cid_a = "c-a"
+    # cid_b unused — test only uses one tool call.
 
-    # Build a mini exchange: user → assistant(1 tool_call) → tool result.
-    cid = "c-done"
+    # Pre-persist the full exchange (simulates service already done).
     conv.add_message("user", [{"type": "text", "text": "go"}])
     conv.add_message(
         "assistant",
         [
+            {"type": "reasoning", "text": "thinking"},
+            {"type": "text", "text": "iter one "},
             {
                 "type": "tool_call",
-                "call_id": cid,
-                "name": "add_block",
-                "arguments": "{}",
+                "call_id": cid_a,
+                "name": "get_blocks",
+                "arguments": {},
             },
         ],
     )
@@ -406,109 +386,161 @@ def test_stream_end_clears_live_state(panel: ChatPanel) -> None:
         [
             {
                 "type": "tool_result",
-                "call_id": cid,
-                "name": "add_block",
-                "content": "done",
+                "call_id": cid_a,
+                "name": "get_blocks",
+                "content": "ok",
                 "images": [],
                 "is_error": False,
             }
         ],
     )
+    conv.add_message(
+        "assistant",
+        [{"type": "text", "text": "iter two final"}],
+    )
 
     panel.set_book(book)
     QApplication.processEvents()
 
-    # --- Stream a tool call ---
-    panel.stream_reset("go")
-    panel.stream_tool_start(cid, "add_block", {})
-    panel.stream_tool_result(cid, "add_block", "done", False, [])
-    QApplication.processEvents()
-
-    # State is live.
-    assert panel._live_widget is not None
-    assert panel._live_tools_card is not None
-    assert panel._live_text_browser is not None
-    assert panel._live_echo_text == "go"
-    assert panel._live_conv_id is not None
-    # stream_tool_start clears _pending_first_refresh (it triggers the first refresh).
-    assert panel._pending_first_refresh is False
-
-    # --- End streaming ---
+    # Stream the same events (service persists while streaming).
+    panel.stream_reset()
+    panel.stream_assistant_start()
+    panel.stream_reasoning("thinking")
+    panel.stream_token("iter one ")
+    panel.stream_tool_start(cid_a, "get_blocks", {})
+    panel.stream_tool_result(cid_a, "get_blocks", "ok", False, [])
+    panel.stream_assistant_start()
+    panel.stream_token("iter two final")
     panel.stream_end()
-    QApplication.processEvents()
 
-    # All live state cleared.
-    assert panel._live_widget is None
-    assert panel._live_tools_card is None
-    assert panel._live_text_browser is None
-    assert panel._live_echo_text is None
-    assert panel._live_conv_id is None
-    assert panel._pending_first_refresh is False
+    assert panel._live_group is None
+    assert panel._live_active is False
 
-    # A following refresh() renders the final merged card (no standalone tool bubble).
+    # Count TurnCards before refresh.
+    layout_before = _layout_widgets(panel.messages_layout)
+    cards_before = [w for w in layout_before if isinstance(w, TurnCard)]
+    assert len(cards_before) == 2
+
+    # Refresh — should still yield exactly 2 TurnCards with same texts.
     panel.refresh()
     QApplication.processEvents()
 
-    layout_widgets = _layout_widgets(panel.messages_layout)
-    non_excluded = [
-        w
-        for w in layout_widgets
-        if w is not panel._hint_label and w is not panel._hint_stretch
-    ]
-    # Should have user bubble + assistant bubble (with ToolActivityCard).
-    assert len(non_excluded) == 2
+    layout_after = _layout_widgets(panel.messages_layout)
+    cards_after = [w for w in layout_after if isinstance(w, TurnCard)]
+    assert len(cards_after) == 2
 
-    # Find the assistant container's ToolActivityCard.
-    assistant_container = non_excluded[1]
-    cards = assistant_container.findChildren(ToolActivityCard)
-    assert len(cards) == 1
-    card = cards[0]
-    assert len(card._rows) == 1
-    assert card._rows[cid].status_label.text() == "\u2714"
+    md1 = cards_after[0]._text_browser.toMarkdown()
+    md2 = cards_after[1]._text_browser.toMarkdown()
+    assert "iter one" in md1 and "iter two final" not in md1
+    assert "iter two final" in md2 and "iter one" not in md2
 
 
-def test_live_stream_content_visible(panel: ChatPanel) -> None:
-    '''During streaming the assistant bubble content must be VISIBLE.
+def test_mid_stream_refresh_no_duplicates(panel: ChatPanel) -> None:
+    '''stream_reset → stream_token → refresh mid-iteration.
 
-    Regression: the live bubble frame was built but never added to the
-    assistant container layout, so tokens and tool rows were invisible
-    until the turn finished (content appeared only via the end-of-turn
-    refresh).
+    Asserts exactly one "You" caption, group visible, live card intact.
+    Then persist iteration 1 and stream its events + start iteration 2;
+    refresh again — still exactly 1 TurnCard in the layout.
     '''
     book = ChatBook()
-    conv = book.create_conversation('live-visible')
-    conv.add_message('user', [{'type': 'text', 'text': 'prior'}])
+    conv = book.create_conversation("mid-refresh")
+    conv.add_message("user", [{"type": "text", "text": "hi"}])
     panel.set_book(book)
+    panel.set_busy(True)
+
+    # --- Start streaming ---
+    panel.stream_reset()
+    panel.stream_assistant_start()
+    panel.stream_token("part")
+
+    # Mid-iteration refresh.
+    panel.refresh()
     QApplication.processEvents()
 
-    panel.stream_reset('new question')
-    panel.stream_token('streamed answer')
-    panel.stream_tool_start('c-vis', 'add_block', {})
-    panel.stream_tool_result('c-vis', 'add_block', 'ok', False, [])
+    layout = _layout_widgets(panel.messages_layout)
+    # During streaming the TurnCard lives inside the live group.
+    cards_in_group: list[TurnCard] = []
+    if panel._live_group is not None:
+        inner = panel._live_group.layout()
+        if inner is not None:
+            for i in range(inner.count()):
+                item = inner.itemAt(i)
+                w = item.widget() if item is not None else None
+                if isinstance(w, TurnCard):
+                    cards_in_group.append(w)
+    assert len(cards_in_group) == 1
+    assert panel._current_card is not None
+    assert panel._live_group is not None
+    assert panel._live_group.isVisible() is True
+
+    # Collect "You" captions.
+    you_count = sum(1 for w in layout if isinstance(w, QLabel))
+    label_texts = _collect_label_texts(layout)
+    you_count = sum(1 for t in label_texts if t == "You")
+    assert you_count == 1
+
+    # --- Persist iteration 1 and stream its events ---
+    conv.add_message(
+        "assistant",
+        [
+            {"type": "text", "text": "part"},
+            {
+                "type": "tool_call",
+                "call_id": "c1",
+                "name": "get_blocks",
+                "arguments": {},
+            },
+        ],
+    )
+    conv.add_message(
+        "tool",
+        [
+            {
+                "type": "tool_result",
+                "call_id": "c1",
+                "name": "get_blocks",
+                "content": "ok",
+                "images": [],
+                "is_error": False,
+            }
+        ],
+    )
+    panel.stream_tool_start("c1", "get_blocks", {})
+    panel.stream_tool_result("c1", "get_blocks", "ok", False, [])
+    panel.stream_assistant_start()
+
+    # Another refresh — completed iteration lives only in live cards.
+    panel.refresh()
     QApplication.processEvents()
 
-    assert panel._live_widget is not None
-    assert panel._live_text_browser is not None
-    assert panel._live_tools_card is not None
-    # The bubble content itself must be on screen (a parented, shown chain).
-    assert panel._live_text_browser.isVisible() is True
-    assert panel._live_tools_card.isVisible() is True
-    # The tool row exists and is visible.
-    row = panel._live_tools_card._rows['c-vis']
-    assert row.status_label.isVisible() is True
-    assert row.status_label.text() == '\u2714'
+    layout2 = _layout_widgets(panel.messages_layout)
+    # After second stream_assistant_start there are two live cards inside the group.
+    cards2_in_group: list[TurnCard] = []
+    if panel._live_group is not None:
+        inner = panel._live_group.layout()
+        if inner is not None:
+            for i in range(inner.count()):
+                item = inner.itemAt(i)
+                w = item.widget() if item is not None else None
+                if isinstance(w, TurnCard):
+                    cards2_in_group.append(w)
+    # Completed iteration (card_live_1) + incomplete iteration 2 (card_live_2).
+    assert len(cards2_in_group) == 2
+    label_texts2 = _collect_label_texts(layout2)
+    you_count2 = sum(1 for t in label_texts2 if t == "You")
+    assert you_count2 == 1
 
 
-def test_live_widget_hidden_on_conversation_switch(panel: ChatPanel) -> None:
-    '''Two conversations; start streaming in conv A, switch to conv B, refresh.
+def test_conversation_switch_hides_live_group(panel: ChatPanel) -> None:
+    '''Two conversations; start streaming in conv A, switch to conv B.
 
-    Asserts _live_widget.isHidden() is True and conv B's state shows the hint label.
+    Asserts live group hidden, hint visible on B, then restore A with no
+    duplicates of the user bubble.
     '''
     book = ChatBook()
     conv_a = book.create_conversation("conv-a")
-    book.create_conversation("conv-b")
+    book.create_conversation("conv-b")  # empty conversation for switching.
 
-    # Add a message to A so it has content.
     conv_a.add_message("user", [{"type": "text", "text": "hello in A"}])
 
     panel.set_book(book)
@@ -522,25 +554,306 @@ def test_live_widget_hidden_on_conversation_switch(panel: ChatPanel) -> None:
     assert panel.current_conversation_id() == conv_a.id
 
     # --- Start streaming in conv A ---
-    panel.stream_reset("hello in A")
+    panel.stream_reset()
+    panel.stream_assistant_start()
+    panel.stream_token("streamed text")
     QApplication.processEvents()
 
-    assert panel._live_widget is not None
+    assert panel._live_group is not None
     assert panel._live_conv_id == conv_a.id
-    assert panel._live_widget.isHidden() is False
+    assert panel._live_group.isHidden() is False
 
-    # --- Switch to conv B via chat_list (emit signal path) ---
-    panel.chat_list.blockSignals(False)  # ensure signals unblocked
+    # --- Switch to conv B via chat_list ---
+    panel.chat_list.blockSignals(False)
     panel.chat_list.setCurrentRow(1)
     QApplication.processEvents()
 
-    # Refresh triggers the conversation mismatch check.
     panel.refresh()
     QApplication.processEvents()
 
-    # The live widget should now be hidden (it belongs to conv A, not B).
-    assert panel._live_widget is not None
-    assert panel._live_widget.isHidden() is True
-
-    # Conv B's state shows the hint label (empty conversation).
+    # The live group should now be hidden.
+    assert panel._live_group is not None
+    assert panel._live_group.isHidden() is True
     assert panel._hint_label.isVisible() is True
+
+    # --- Switch back to A ---
+    panel.chat_list.blockSignals(True)
+    panel.chat_list.setCurrentRow(0)
+    panel.chat_list.blockSignals(False)
+    QApplication.processEvents()
+
+    panel.refresh()
+    QApplication.processEvents()
+
+    assert panel._live_group.isHidden() is False
+    # The TurnCard is inside the live group during streaming.
+    cards_in_group: list[TurnCard] = []
+    if panel._live_group is not None and not panel._live_group.isHidden():
+        inner = panel._live_group.layout()
+        if inner is not None:
+            for i in range(inner.count()):
+                item = inner.itemAt(i)
+                w = item.widget() if item is not None else None
+                if isinstance(w, TurnCard):
+                    cards_in_group.append(w)
+    assert len(cards_in_group) == 1
+    layout = _layout_widgets(panel.messages_layout)
+    label_texts = _collect_label_texts(layout)
+    you_count = sum(1 for t in label_texts if t == "You")
+    assert you_count == 1
+
+
+def test_user_bubble_has_disabled_actions_during_stream(panel: ChatPanel) -> None:
+    '''User bubble action buttons are disabled while busy/ streaming.
+
+    set_busy(True) → stream → find Edit button → isEnabled() is False;
+    set_busy(False) → same button → isEnabled() is True (no refresh needed).
+    '''
+    book = ChatBook()
+    conv = book.create_conversation("busy-actions")
+    conv.add_message("user", [{"type": "text", "text": "hi"}])
+    panel.set_book(book)
+    panel.set_busy(True)
+
+    panel.stream_reset()
+    panel.stream_assistant_start()
+
+    # Find the rendered user container's QToolButton with text "Edit".
+    layout = _layout_widgets(panel.messages_layout)
+    edit_btn = None
+    for w in layout:
+        btns = [c for c in w.findChildren(QToolButton) if c.text() == "Edit"]
+        if btns:
+            edit_btn = btns[0]
+            break
+
+    assert edit_btn is not None
+    assert edit_btn.isEnabled() is False
+
+    # Disable busy — button should re-enable without refresh.
+    panel.set_busy(False)
+    assert edit_btn.isEnabled() is True
+
+
+def test_conversation_switch_clears_other_conv_widgets(panel: ChatPanel) -> None:
+    '''Streaming in conv A, switch to non-empty conv B.
+
+    Asserts that B's refresh clears A's pre-turn widgets (no mixing).
+    Switching back to A repopulates the prefix from the book.
+    '''
+    book = ChatBook()
+    conv_a = book.create_conversation("conv-a")
+    conv_b = book.create_conversation("conv-b")
+
+    # Pre-populate both conversations.
+    conv_a.add_message("user", [{"type": "text", "text": "a1"}])
+    conv_a.add_message("user", [{"type": "text", "text": "a2"}])
+    conv_b.add_message("user", [{"type": "text", "text": "b1"}])
+
+    panel.set_book(book)
+    QApplication.processEvents()
+
+    # Select conv A before streaming.
+    panel.chat_list.blockSignals(True)
+    panel.chat_list.setCurrentRow(0)
+    panel.chat_list.blockSignals(False)
+    QApplication.processEvents()
+    assert panel.current_conversation_id() == conv_a.id
+
+    # --- Start streaming in A ---
+    # Service persists the turn's user message first.
+    conv_a.add_message("user", [{"type": "text", "text": "a3"}])
+    panel.stream_reset()
+    panel.stream_assistant_start()
+    panel.stream_token("working")
+    QApplication.processEvents()
+
+    # --- Switch to conv B ---
+    panel.chat_list.blockSignals(True)
+    panel.chat_list.setCurrentRow(1)
+    panel.chat_list.blockSignals(False)
+    panel.refresh()
+    QApplication.processEvents()
+
+    # Hint should be hidden (B has messages).
+    assert panel._hint_label.isVisible() is False
+
+    # Exactly ONE "You" caption — only B's message.
+    layout = _layout_widgets(panel.messages_layout)
+    label_texts = _collect_label_texts(layout)
+    you_count = sum(1 for t in label_texts if t == "You")
+    assert you_count == 1
+
+    # No trace of A's messages anywhere outside the hidden live group.
+    live_group = panel._live_group
+    all_browser_text = ""
+    for w in layout:
+        if w is live_group:
+            continue
+        for b in w.findChildren(QTextBrowser):
+            all_browser_text += b.toPlainText() + " " + b.toMarkdown() + " "
+    assert "a3" not in all_browser_text
+    assert "working" not in all_browser_text
+
+    # --- Switch back to A ---
+    panel.chat_list.blockSignals(True)
+    panel.chat_list.setCurrentRow(0)
+    panel.chat_list.blockSignals(False)
+    panel.refresh()
+    QApplication.processEvents()
+
+    # Three "You" captions: a1, a2, a3.
+    label_texts_a = _collect_label_texts(_layout_widgets(panel.messages_layout))
+    you_count_a = sum(1 for t in label_texts_a if t == "You")
+    assert you_count_a == 3
+
+    # Exactly one TurnCard inside the live group; group visible.
+    cards_in_group: list[TurnCard] = []
+    if panel._live_group is not None and not panel._live_group.isHidden():
+        inner = panel._live_group.layout()
+        if inner is not None:
+            for i in range(inner.count()):
+                item = inner.itemAt(i)
+                w = item.widget() if item is not None else None
+                if isinstance(w, TurnCard):
+                    cards_in_group.append(w)
+    assert len(cards_in_group) == 1
+    assert panel._live_group is not None
+    assert panel._live_group.isHidden() is False
+
+
+def test_turn_card_incremental_fill(panel: ChatPanel) -> None:
+    '''TurnCard incremental fill: reasoning, text, tool calls.'''
+    colors = panel._tool_card_colors()
+    card = TurnCard(colors, "Assistant")
+    card.show()
+    QApplication.processEvents()
+
+    # --- Reasoning ---
+    card.add_reasoning("step one")
+    assert card._reasoning_toggle is not None
+    assert card._reasoning_toggle.isHidden() is False
+    toggle_text = card._reasoning_toggle.text()
+    assert "step one" in toggle_text or len(toggle_text) < 280
+    assert card._reasoning_body is not None
+    assert card._reasoning_body.toPlainText().strip() == "step one"
+
+    # --- Text ---
+    card.append_text("hello ")
+    card.append_text("world")
+    assert card._text_browser is not None
+    md = card._text_browser.toMarkdown()
+    assert "hello world" in md
+
+    # --- Tool call pending ---
+    card.add_tool_call("c1", "get_blocks", {})
+    assert card._tool_card is not None
+    row = card._tool_card._rows.get("c1")
+    assert row is not None
+    assert row.status_label.text() == "\u2026"
+
+    # --- Tool call finished success ---
+    card.finish_tool_call("c1", "get_blocks", "ok", False, [])
+    assert row.status_label.text() == "\u2714"
+
+    # --- has_content ---
+    assert card.has_content() is True
+
+
+def test_turn_card_populate_parts(panel: ChatPanel) -> None:
+    '''TurnCard.populate from a list of parts with results.'''
+    colors = panel._tool_card_colors()
+    card = TurnCard(colors, "Assistant")
+    card.show()
+    QApplication.processEvents()
+
+    parts = [
+        {"type": "reasoning", "text": "why"},
+        {"type": "text", "text": "answer"},
+        {
+            "type": "tool_call",
+            "call_id": "a",
+            "name": "get_blocks",
+            "arguments": {},
+        },
+        {
+            "type": "tool_call",
+            "call_id": "b",
+            "name": "remove_blocks",
+            "arguments": {},
+        },
+    ]
+    results = {
+        "a": {"content": "ok", "is_error": False},
+        "b": {"content": "bad", "is_error": True},
+    }
+    card.populate(parts, results)
+
+    # Reasoning body text
+    assert card._reasoning_body is not None
+    assert card._reasoning_body.toPlainText().strip() == "why"
+
+    # Text markdown contains answer
+    assert card._text_browser is not None
+    md = card._text_browser.toMarkdown()
+    assert "answer" in md
+
+    # Tool rows: a = success, b = error
+    assert card._tool_card is not None
+    row_a = card._tool_card._rows.get("a")
+    row_b = card._tool_card._rows.get("b")
+    assert row_a is not None and row_b is not None
+    assert row_a.status_label.text() == "\u2714"
+    assert row_b.status_label.text() == "\u2718"
+
+
+def test_turn_card_orphan_tool_result_parts(panel: ChatPanel) -> None:
+    '''A tool_result part without a preceding tool_call renders as a finished row.'''
+    colors = panel._tool_card_colors()
+    card = TurnCard(colors, "Assistant")
+    card.show()
+    QApplication.processEvents()
+
+    parts = [
+        {
+            "type": "tool_result",
+            "call_id": "x",
+            "name": "screenshot",
+            "content": "img",
+            "is_error": False,
+        },
+    ]
+    card.populate(parts, {})
+
+    assert card._tool_card is not None
+    row = card._tool_card._rows.get("x")
+    assert row is not None
+    assert row.status_label.text() == "\u2714"
+
+
+def test_turn_card_empty_and_slot_order(panel: ChatPanel) -> None:
+    '''Fresh card has no content; after adding widgets the slot order is fixed.'''
+    colors = panel._tool_card_colors()
+    card = TurnCard(colors, "Assistant")
+    card.show()
+    QApplication.processEvents()
+
+    # Fresh card empty
+    assert card.has_content() is False
+
+    # Add in mixed order: text first, reasoning second, tools third.
+    card.append_text("t")
+    card.add_reasoning("r")
+    card.add_tool_call("c", "n", {})
+
+    # Ensure widgets exist
+    assert card._reasoning_toggle is not None
+    assert card._text_browser is not None
+    assert card._tool_card is not None
+
+    bubble_layout = card.bubble_frame.layout()
+    assert bubble_layout is not None
+    idx_reasoning = bubble_layout.indexOf(card._reasoning_toggle)
+    idx_text = bubble_layout.indexOf(card._text_browser)
+    idx_tools = bubble_layout.indexOf(card._tool_card)
+    assert idx_reasoning < idx_text < idx_tools
