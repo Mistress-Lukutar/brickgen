@@ -4,7 +4,7 @@ Brief:  Regression tests for the AI chat panel (ToolActivityCard, unified
         TurnCard rendering, streaming parity, edit re-anchoring).
 Author: Mistress-Lukutar
 Date:   2026-12-02
-Version: v1.3.0
+Version: v1.4.0
 '''
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import pytest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QLabel,
+    QSizePolicy,
     QTextBrowser,
     QToolButton,
 )
@@ -167,32 +168,33 @@ def _make_book_with_exchange() -> tuple[ChatBook, Conversation, str, str]:
 
 
 def test_tool_activity_card_pending_then_finished(panel: ChatPanel) -> None:
-    '''Direct widget test: add_pending_call shows "…", finish_call sets ✔ or ✘.
+    '''Direct widget test: flat text rows with per-tool icons.
 
-    The result body widget is NOT visible before toggling the header button,
-    visible after header_btn.setChecked(True).
+    Pending shows "Running …", success → "Ran …", error → "… failed" in red.
+    Body hidden until header_btn.setChecked(True). No gear glyph anywhere.
+    Duplicate add_pending_call is a no-op.
     '''
     colors = panel._tool_card_colors()
     card = ToolActivityCard(colors)
     card.show()
     QApplication.processEvents()
 
-    # --- pending state shows "…" (muted ellipsis) ---
+    # --- pending state: flat button with "Running" text, muted color ---
     card.add_pending_call("c1", "add_block", {"cells_x": 1})
     rows = card._rows
     assert len(rows) == 1
     row = rows["c1"]
-    assert row.status_label.text() == "\u2026"
     assert row.status == "pending"
+    # Icon + "Running add_block…" in button text.
+    assert "\u2795" in row.header_btn.text()
+    assert "Running add_block\u2026" in row.header_btn.text()
+    assert "\u2699" not in row.header_btn.text()
 
-    # --- finish as success → ✔ (green) ---
-    card.finish_call("c1", "add_block", "ok", False, [])
-    assert row.status_label.text() == "\u2714"
-    assert row.status == "success"
+    # --- flat button: no frame, border none ---
+    assert "border: none" in row.header_btn.styleSheet()
 
     # --- body is hidden by default (header button unchecked) ---
     assert row.header_btn.isChecked() is False
-    # Visibility flag set by arrow_btn.toggled -> setVisible.
     assert row.body_layout.parentWidget().isVisible() is False
 
     # --- toggle header button → body visible ---
@@ -200,13 +202,24 @@ def test_tool_activity_card_pending_then_finished(panel: ChatPanel) -> None:
     QApplication.processEvents()
     assert row.body_layout.parentWidget().isVisible() is True
 
-    # --- second call finished as error → ✘ (red) ---
+    # --- finish as success: "Ran add_block", muted color, status success ---
+    card.finish_call("c1", "add_block", "ok", False, [])
+    assert row.status == "success"
+    assert "Ran add_block" in row.header_btn.text()
+    assert "\u2699" not in row.header_btn.text()
+    # Muted color (not error).
+    assert colors["error"] not in row.header_btn.styleSheet()
+
+    # --- second call finished as error: red, "failed", status error ---
     card.add_pending_call("c2", "remove_blocks", {"indices": [0]})
     row2 = rows["c2"]
-    assert row2.status_label.text() == "\u2026"
+    assert row2.status == "pending"
+    assert "\U0001F5D1" in row2.header_btn.text()
+    assert "Running remove_blocks\u2026" in row2.header_btn.text()
     card.finish_call("c2", "remove_blocks", "err", True, [])
-    assert row2.status_label.text() == "\u2718"
     assert row2.status == "error"
+    assert "remove_blocks failed" in row2.header_btn.text()
+    assert colors["error"] in row2.header_btn.styleSheet()
 
     # --- duplicate add_pending_call is a no-op ---
     card.add_pending_call("c1", "add_block", {"cells_x": 1})
@@ -251,12 +264,14 @@ def test_grouped_render_no_tool_bubbles(panel: ChatPanel) -> None:
     card = cards[0]
     assert len(card._rows) == 2
 
-    # Statuses: c1 = ✔, c2 = ✘.
+    # Statuses: c1 = success, c2 = error.
     row_a = card._rows.get(cid_a)
     row_b = card._rows.get(cid_b)
     assert row_a is not None and row_b is not None
-    assert row_a.status_label.text() == "\u2714"
-    assert row_b.status_label.text() == "\u2718"
+    assert row_a.status == "success"
+    assert "Ran add_block" in row_a.header_btn.text()
+    assert row_b.status == "error"
+    assert "remove_blocks failed" in row_b.header_btn.text()
 
 
 def test_orphan_tool_message_renders_standalone(panel: ChatPanel) -> None:
@@ -750,11 +765,14 @@ def test_turn_card_incremental_fill(panel: ChatPanel) -> None:
     assert card._tool_card is not None
     row = card._tool_card._rows.get("c1")
     assert row is not None
-    assert row.status_label.text() == "\u2026"
+    assert row.status == "pending"
+    assert "\U0001F50D" in row.header_btn.text()
+    assert "Running get_blocks\u2026" in row.header_btn.text()
 
     # --- Tool call finished success ---
     card.finish_tool_call("c1", "get_blocks", "ok", False, [])
-    assert row.status_label.text() == "\u2714"
+    assert row.status == "success"
+    assert "Ran get_blocks" in row.header_btn.text()
 
     # --- has_content ---
     assert card.has_content() is True
@@ -803,8 +821,10 @@ def test_turn_card_populate_parts(panel: ChatPanel) -> None:
     row_a = card._tool_card._rows.get("a")
     row_b = card._tool_card._rows.get("b")
     assert row_a is not None and row_b is not None
-    assert row_a.status_label.text() == "\u2714"
-    assert row_b.status_label.text() == "\u2718"
+    assert row_a.status == "success"
+    assert "Ran get_blocks" in row_a.header_btn.text()
+    assert row_b.status == "error"
+    assert "remove_blocks failed" in row_b.header_btn.text()
 
 
 def test_turn_card_orphan_tool_result_parts(panel: ChatPanel) -> None:
@@ -828,7 +848,8 @@ def test_turn_card_orphan_tool_result_parts(panel: ChatPanel) -> None:
     assert card._tool_card is not None
     row = card._tool_card._rows.get("x")
     assert row is not None
-    assert row.status_label.text() == "\u2714"
+    assert row.status == "success"
+    assert "Ran screenshot" in row.header_btn.text()
 
 
 def test_turn_card_empty_and_slot_order(panel: ChatPanel) -> None:
@@ -857,3 +878,64 @@ def test_turn_card_empty_and_slot_order(panel: ChatPanel) -> None:
     idx_text = bubble_layout.indexOf(card._text_browser)
     idx_tools = bubble_layout.indexOf(card._tool_card)
     assert idx_reasoning < idx_text < idx_tools
+
+
+def test_live_group_fixed_vertical_policy(panel: ChatPanel) -> None:
+    '''Regression: _live_group must not inflate during streaming.
+
+    The trailing addStretch(1) in the messages layout absorbs surplus height,
+    and _schedule_relayout() invalidates the layout on the next loop turn so
+    the posted LayoutRequest re-runs the whole chain — QTextBrowser height
+    changes that land during layout activation are otherwise swallowed by
+    Qt's re-entrancy guard and leave stale allocations behind.
+
+    Mirrors the offscreen PNG repro (360x900, 3 streamed cards); without the
+    invalidate() fix the live group stays inflated (e.g. 679px vs 351px).
+    '''
+    # Tall panel: more surplus height for a broken layout to distribute.
+    panel.resize(360, 900)
+    # Multi-line user text to trigger TextBrowserSized height computation.
+    long_text = (
+        "Please inspect the scene, then add blocks.\n"
+        "After that, take a screenshot.\n"
+        "Think carefully about each step."
+    )
+    book = ChatBook()
+    conv = book.create_conversation("policy-test")
+    conv.add_message("user", [{"type": "text", "text": long_text}])
+    panel.set_book(book)
+    panel.set_busy(True)
+    QApplication.processEvents()
+
+    # Full 3-card streaming repro.
+    panel.stream_reset()
+    panel.stream_assistant_start()
+    panel.stream_reasoning("Actually, let me first think about the scene...")
+    panel.stream_token("Inspecting the scene first.")
+    panel.stream_tool_start("c1", "get_blocks", {})
+    panel.stream_tool_result("c1", "get_blocks", "ok", False, [])
+
+    panel.stream_assistant_start()
+    panel.stream_token("Now adding blocks.")
+    panel.stream_tool_start("c2", "add_block", {"cells_x": 1})
+    panel.stream_tool_result("c2", "add_block", "error: out of cells", True, [])
+
+    panel.stream_assistant_start()
+    panel.stream_token("Third iteration.")
+    panel.stream_tool_start("c3", "screenshot", {})
+
+    QApplication.processEvents()
+    QApplication.processEvents()
+
+    assert panel._live_group is not None
+    # Vertical policy must be Fixed (not Preferred/Expanding).
+    assert panel._live_group.sizePolicy().verticalPolicy() == QSizePolicy.Policy.Fixed
+
+    # The money assertion: without the activate() fix, Qt's re-entrancy guard
+    # leaves stale allocations and _live_group stays inflated (e.g. 490px vs
+    # sizeHint 190). With the fix it should match sizeHint within 2 px.
+    hint_h = panel._live_group.sizeHint().height()
+    actual_h = panel._live_group.height()
+    assert actual_h <= hint_h + 2, (
+        f"_live_group inflated: actual={actual_h}px, sizeHint={hint_h}px"
+    )

@@ -5,7 +5,7 @@ Brief:  AI chat sidebar panel: conversation list (history drawer), unified
         banner.
 Author: Mistress-Lukutar
 Date:   2026-12-02
-Version: v1.3.0
+Version: v1.4.0
 
 Talks to the rest of the app only through Qt signals (outgoing) and
 slots/methods (incoming). Does NOT import MainWindow, ChatEngine, or
@@ -21,7 +21,7 @@ import logging
 from datetime import datetime
 from typing import Any, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -47,13 +47,41 @@ logger = logging.getLogger(__name__)
 
 # ------------------------------------------------------------------ ToolActivityCard
 
+# Per-tool icon mapping — emoji / Symbol codepoints that render on
+# Windows-first targets. Names match the registry in agent/tools.py.
+_TOOL_ICONS: dict[str, str] = {
+    # inspect
+    "get_blocks": "\U0001F50D",
+    "get_assembly": "\U0001F50D",
+    "get_print_layout": "\U0001F50D",
+    # block CRUD
+    "add_block": "\u2795",
+    "update_block": "\u270F",
+    "remove_blocks": "\U0001F5D1",
+    "set_shared_settings": "\U0001F6E0",
+    # assembly
+    "place_pieces": "\U0001F9E9",
+    "move_piece": "\u21C4",
+    "remove_pieces": "\u2716",
+    "clear_assembly": "\U0001F9F9",
+    # print layout
+    "auto_place": "\u25A6",
+    "set_beds": "\U0001F6CF",
+    # scene
+    "screenshot": "\U0001F4F7",
+    "set_camera": "\U0001F3A5",
+    "show_tab": "\U0001F5A5",
+    # files
+    "export_print": "\U0001F4E4",
+    "save_project": "\U0001F4BE",
+}
+
 
 class _ToolRow:
     '''Internal state for one tool-call row inside a ToolActivityCard.'''
 
     __slots__ = (
         "header_btn",
-        "status_label",
         "body_layout",
         "args_browser",
         "result_browser",
@@ -66,12 +94,10 @@ class _ToolRow:
     def __init__(
         self,
         header_btn: QToolButton,
-        status_label: QLabel,
         body_layout: QVBoxLayout,
         args_browser: QTextBrowser,
     ) -> None:
         self.header_btn = header_btn
-        self.status_label = status_label
         self.body_layout = body_layout
         self.args_browser = args_browser
         self.result_browser: Optional[QTextBrowser] = None
@@ -82,10 +108,12 @@ class _ToolRow:
 
 
 class ToolActivityCard(QWidget):
-    '''Grouped, collapsible card listing tool calls as rows.
+    '''Grouped, flat text rows for tool calls with per-tool icons.
 
-    Used both by the final render and the live streaming area so that
-    streaming looks identical to the final state.
+    Each row is a plain checkable QToolButton (no frame) that toggles an
+    expandable details body (args JSON + result + images). Used both by the
+    final render and the live streaming area so that streaming looks identical
+    to the final state.
 
     Args:
         colors: Dict with keys "window", "base", "mid", "windowtext",
@@ -100,7 +128,7 @@ class ToolActivityCard(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(2)
 
     # ---------------------------------------------------------- public API
 
@@ -109,37 +137,20 @@ class ToolActivityCard(QWidget):
         if call_id in self._rows:
             return
 
-        header_frame = QFrame()
-        header_frame.setStyleSheet(
-            f"QFrame {{ border: 1px solid {self._colors['mid']}; "
-            f"border-radius: 8px; background: {self._colors['window']}; }}"
-        )
-        header_layout = QHBoxLayout(header_frame)
-        header_layout.setContentsMargins(6, 2, 6, 2)
-        header_layout.setSpacing(3)
+        icon = _TOOL_ICONS.get(name, "\u2022")
 
-        # Left: checkable arrow button + name. The tool button style MUST be
-        # TextBesideIcon: with the default IconOnly the arrow counts as the
-        # icon and the tool name text is never drawn.
-        arrow_btn = QToolButton()
-        arrow_btn.setCheckable(True)
-        arrow_btn.setChecked(False)
-        arrow_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        arrow_btn.setArrowType(Qt.ArrowType.RightArrow)
-        arrow_btn.setText(f"\u2699\u200b {name}")
-        arrow_btn.setStyleSheet(
+        # Flat checkable button — no frame, text beside icon glyph.
+        header_btn = QToolButton()
+        header_btn.setCheckable(True)
+        header_btn.setChecked(False)
+        header_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        header_btn.setText(f"{icon}  Running {name}\u2026")
+        header_btn.setStyleSheet(
             f"QToolButton {{ text-align: left; font-size: 10pt; "
             f"background: transparent; border: none; "
-            f"color: {self._colors['windowtext']}; }}"
+            f"color: {self._colors['muted']}; }}"
+            f"QToolButton:hover {{ color: {self._colors['text']}; }}"
         )
-
-        status_label = QLabel("\u2026")
-        status_label.setStyleSheet(f"color: {self._colors['muted']}; font-size: 10pt;")
-        status_label.setAlignment(Qt.AlignmentFlag.AlignRight)
-
-        header_layout.addWidget(arrow_btn)
-        header_layout.addStretch()
-        header_layout.addWidget(status_label)
 
         # Body (hidden by default)
         body_widget = QWidget()
@@ -161,15 +172,15 @@ class ToolActivityCard(QWidget):
         args_browser.setMaximumHeight(120)
         body_layout.addWidget(args_browser)
 
-        arrow_btn.toggled.connect(body_widget.setVisible)
+        header_btn.toggled.connect(body_widget.setVisible)
         body_widget.setVisible(False)
 
         layout = self.layout()
         assert layout is not None
-        layout.addWidget(header_frame)
+        layout.addWidget(header_btn)
         layout.addWidget(body_widget)
 
-        row = _ToolRow(arrow_btn, status_label, body_layout, args_browser)
+        row = _ToolRow(header_btn, body_layout, args_browser)
         row.call_id = call_id
         row.name = name
         self._rows[call_id] = row
@@ -191,16 +202,23 @@ class ToolActivityCard(QWidget):
 
         row = self._rows[call_id]
 
-        # Update status indicator
+        # Update button text and color based on outcome.
+        icon = _TOOL_ICONS.get(name, "\u2022")
         if is_error:
-            row.status_label.setText("\u2718")
-            row.status_label.setStyleSheet(
-                f"color: {self._colors['error']}; font-size: 10pt;"
+            row.header_btn.setText(f"{icon}  {name} failed")
+            row.header_btn.setStyleSheet(
+                f"QToolButton {{ text-align: left; font-size: 10pt; "
+                f"background: transparent; border: none; "
+                f"color: {self._colors['error']}; }}"
+                f"QToolButton:hover {{ color: {self._colors['error']}; }}"
             )
         else:
-            row.status_label.setText("\u2714")
-            row.status_label.setStyleSheet(
-                f"color: {self._colors['success']}; font-size: 10pt;"
+            row.header_btn.setText(f"{icon}  Ran {name}")
+            row.header_btn.setStyleSheet(
+                f"QToolButton {{ text-align: left; font-size: 10pt; "
+                f"background: transparent; border: none; "
+                f"color: {self._colors['muted']}; }}"
+                f"QToolButton:hover {{ color: {self._colors['text']}; }}"
             )
         row.status = "error" if is_error else "success"
 
@@ -249,7 +267,13 @@ class TurnCard(QWidget):
     Contains, in fixed order: (slot 0) reasoning spoiler, (slot 1) markdown
     text, (slot 2) tool rows. Any subset may be present. Filled either
     incrementally during streaming or in one shot from persisted message parts.
+
+    Signals:
+        relayout_requested(): Emit after layout-changing mutations so the
+            parent ChatPanel can force a layout activation pass.
     '''
+
+    relayout_requested = Signal()
 
     def __init__(
         self,
@@ -340,7 +364,11 @@ class TurnCard(QWidget):
         )
         body.setVisible(False)
 
-        toggle.toggled.connect(body.setVisible)
+        def _on_toggle(checked: bool) -> None:
+            body.setVisible(checked)
+            self.relayout_requested.emit()
+
+        toggle.toggled.connect(_on_toggle)
 
         self._reasoning_toggle = toggle
         self._reasoning_body = body
@@ -533,6 +561,7 @@ class ChatPanel(QWidget):
         self._busy_sensitive: list[QWidget] = []
         self._confirm_request_id: Optional[str] = None
         self._bubble_wrappers: list[QWidget] = []
+        self._relayout_pending = False
 
         self.setMinimumWidth(300)
         self._apply_styles()
@@ -675,12 +704,20 @@ class ChatPanel(QWidget):
             f"color: {self._col_muted}; font-size: 10pt; font-style: italic;"
         )
         self._hint_label.setVisible(False)
-        self.messages_layout.insertWidget(0, self._hint_label)
+        # Stretch factor 1 so the empty-state hint stays roughly vertically
+        # centered when it is the only content. When messages exist the hint
+        # is hidden, so this never steals space from them.
+        self.messages_layout.insertWidget(0, self._hint_label, 1)
 
         # Hidden stretch placeholder at end of messages layout
         self._hint_stretch = QWidget()
         self._hint_stretch.setFixedHeight(4)
         self.messages_layout.addWidget(self._hint_stretch)
+
+        # Trailing stretch: absorbs surplus viewport height so the layout never
+        # inflates Fixed-height message widgets (group/cards) when few messages
+        # are shown. Without it QBoxLayout stretches even Fixed items.
+        self.messages_layout.addStretch(1)
 
         self.messages_area.setWidget(msg_container)
         layout.addWidget(self.messages_area, 1)  # stretch factor 1
@@ -1088,10 +1125,12 @@ class ChatPanel(QWidget):
             getattr(self, '_last_bubble_max_w', 300)
         )
         self._bubble_wrappers.append(self._current_card.bubble_frame)
+        self._current_card.relayout_requested.connect(self._schedule_relayout)
         inner = group.layout()
         assert inner is not None
         inner.addWidget(self._current_card)
         self._scroll_to_bottom()
+        self._schedule_relayout()
 
     def stream_token(self, text: str) -> None:
         '''Accumulate token text into the current card.'''
@@ -1101,6 +1140,7 @@ class ChatPanel(QWidget):
             self.stream_assistant_start()
         assert self._current_card is not None
         self._current_card.append_text(text)
+        self._schedule_relayout()
 
     def stream_reasoning(self, text: str) -> None:
         '''Accumulate one reasoning delta and refresh the collapsed line.'''
@@ -1110,6 +1150,7 @@ class ChatPanel(QWidget):
             self.stream_assistant_start()
         assert self._current_card is not None
         self._current_card.add_reasoning(text)
+        self._schedule_relayout()
 
     def stream_tool_start(
         self, call_id: str, name: str, arguments: object
@@ -1121,6 +1162,7 @@ class ChatPanel(QWidget):
             self.stream_assistant_start()
         assert self._current_card is not None
         self._current_card.add_tool_call(call_id, name, arguments)
+        self._schedule_relayout()
 
     def stream_tool_result(
         self,
@@ -1153,12 +1195,14 @@ class ChatPanel(QWidget):
         self._current_card.finish_tool_call(
             call_id, name, content, is_error, self._image_cache.get(call_id, [])
         )
+        self._schedule_relayout()
 
     def _ensure_live_group(self) -> QWidget:
         '''Create the live-turn container on first use (before the stretch).'''
         if self._live_group is not None:
             return self._live_group
         group = QWidget()
+        group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         inner = QVBoxLayout(group)
         inner.setContentsMargins(0, 0, 0, 0)
         inner.setSpacing(8)
@@ -1206,6 +1250,7 @@ class ChatPanel(QWidget):
         self._turn_user_msg_id = None
         self._pending_first_refresh = False
         self._scroll_to_bottom()
+        self._schedule_relayout()
 
     # ------------------------------------------------------ colors helper
 
@@ -1372,6 +1417,7 @@ class ChatPanel(QWidget):
         for widget in self._busy_sensitive:
             widget.setEnabled(not self._busy)
         self._scroll_to_bottom()
+        self._schedule_relayout()
 
     def _clear_message_widgets(self) -> None:
         '''Remove all message widgets from the layout (keep hint + stretch).
@@ -1420,6 +1466,31 @@ class ChatPanel(QWidget):
                 continue
             w.setParent(None)
             w.deleteLater()
+
+    def _schedule_relayout(self) -> None:
+        '''Force one real message-layout pass on the next loop turn.
+
+        QTextBrowser height changes that land during layout activation are
+        swallowed by Qt's re-entrancy guard, leaving stale cached allocations
+        in the ancestor layouts (bubbles and the live group stay inflated).
+        Only ``invalidate()`` on a deferred pass heals them: the posted
+        LayoutRequest then re-runs the whole chain — a direct ``activate()``
+        is a no-op while the layout still considers itself activated.
+        '''
+        if self._relayout_pending:
+            return
+        self._relayout_pending = True
+        QTimer.singleShot(0, self._do_relayout)
+
+    def _do_relayout(self) -> None:
+        self._relayout_pending = False
+        if not self.isVisible():
+            return
+        self._update_bubble_widths()
+        self.messages_layout.invalidate()
+        # The real re-layout happens when the posted LayoutRequest is
+        # handled; scroll afterwards, once the scrollbar maximum is fresh.
+        QTimer.singleShot(0, self._scroll_to_bottom)
 
     def _scroll_to_bottom(self) -> None:
         '''Scroll the messages area to the bottom.'''
@@ -1499,6 +1570,7 @@ class ChatPanel(QWidget):
                 getattr(self, '_last_bubble_max_w', 300)
             )
             self._bubble_wrappers.append(card.bubble_frame)
+            card.relayout_requested.connect(self._schedule_relayout)
             card.populate(msg.parts, results_by_call_id or {}, self._image_cache)
             card._msg_id = msg.id  # noqa: SLF001
             return card
@@ -1509,6 +1581,7 @@ class ChatPanel(QWidget):
                 getattr(self, '_last_bubble_max_w', 300)
             )
             self._bubble_wrappers.append(card.bubble_frame)
+            card.relayout_requested.connect(self._schedule_relayout)
             card.populate(msg.parts, {}, self._image_cache)
             card._msg_id = msg.id  # noqa: SLF001
             return card
