@@ -2,12 +2,13 @@
 File:   test_agent_bridge.py
 Brief:  Offscreen GUI tests for the agent ToolHost bridge.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 '''
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -112,6 +113,38 @@ def test_registry_covers_all_tools(bridge: AgentBridge) -> None:
         name for name, tool in registry.items() if tool.confirmation == 'always'
     }
     assert destructive == {'remove_blocks', 'remove_pieces', 'clear_assembly'}
+
+
+def test_every_tool_executor_reaches_bridge_handler(
+    window: MainWindow, bridge: AgentBridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    '''Executors resolve host methods by name; a missing wrapper used to
+    raise AttributeError ("internal error while running tool").'''
+    registry = build_registry(bridge)
+    for name, tool in registry.items():
+        sentinel = {'ok': True, 'tool': name}
+        monkeypatch.setattr(
+            bridge,
+            f'_do_{name}',
+            lambda *args, _s=dict(sentinel), **kwargs: dict(_s),
+        )
+        results: dict = {}
+
+        def worker(t=tool) -> None:
+            results['content'] = t.executor({}, None)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        assert _pump_until(window, lambda: 'content' in results), name
+        thread.join(timeout=5)
+        assert not thread.is_alive(), name
+        content, images = (
+            results['content']
+            if isinstance(results['content'], tuple)
+            else (results['content'], [])
+        )
+        assert json.loads(content) == sentinel, name
+        monkeypatch.undo()
 
 
 def test_host_call_roundtrip_from_worker_thread(

@@ -2,8 +2,8 @@
 File:   preview.py
 Brief:  PyVista/VTK-based 3D scene preview: multi-block meshes, selection, navigation.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 '''
 
 from __future__ import annotations

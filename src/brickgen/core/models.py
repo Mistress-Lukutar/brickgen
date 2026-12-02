@@ -2,8 +2,8 @@
 File:   models.py
 Brief:  Pydantic settings model describing the parametric block geometry.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 '''
 
 from __future__ import annotations

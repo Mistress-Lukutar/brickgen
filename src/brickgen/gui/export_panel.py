@@ -3,8 +3,8 @@ File:   export_panel.py
 Brief:  Right-sidebar export panel for the print-placement tab: precision,
         format, per-bed vs single-file output and the export button.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 '''
 
 from __future__ import annotations

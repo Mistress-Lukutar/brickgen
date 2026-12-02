@@ -2,7 +2,7 @@
 File:   test_jobs.py
 Brief:  Unit tests for JobQueue (process-based background job queue).
 Author: Mistress-Lukutar
-Date:   2026-11-30
+Date:   2026-12-02
 """
 
 import os

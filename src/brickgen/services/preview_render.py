@@ -2,8 +2,8 @@
 File:   preview_render.py
 Brief:  Off-screen project-scene rendering for embedded container previews.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 '''
 
 from __future__ import annotations

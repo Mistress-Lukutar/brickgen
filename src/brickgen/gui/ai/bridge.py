@@ -2,8 +2,8 @@
 File:   bridge.py
 Brief:  GUI-thread bridge implementing the agent ToolHost for MainWindow.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 
 The agent loop runs on a worker thread; every tool call lands here and is
 marshaled to the GUI thread through a queued signal + event handoff.  All
@@ -164,6 +164,96 @@ class AgentBridge(QObject):
         guard that call would execute against the NEW project state.
         '''
         self._suspended = suspended
+
+    # ------------------------------------------------- ToolHost API (agent side)
+    #
+    # The agent-thread executors resolve these by name via getattr (see
+    # services/ai/agent/tools.py _host_call). Each forwards to call(),
+    # which marshals to the GUI-thread _do_* handler of the same name.
+
+    def get_blocks(self) -> dict:
+        '''ToolHost: list scene blocks.'''
+        return self.call('get_blocks')
+
+    def get_assembly(self) -> dict:
+        '''ToolHost: list assembled pieces.'''
+        return self.call('get_assembly')
+
+    def get_print_layout(self) -> dict:
+        '''ToolHost: print bed settings and layout.'''
+        return self.call('get_print_layout')
+
+    def add_block(self, values: dict) -> dict:
+        '''ToolHost: add a block.'''
+        return self.call('add_block', values=values)
+
+    def update_block(self, values: dict) -> dict:
+        '''ToolHost: update one block.'''
+        return self.call('update_block', values=values)
+
+    def remove_blocks(self, indices: list) -> dict:
+        '''ToolHost: remove blocks by index.'''
+        return self.call('remove_blocks', indices=indices)
+
+    def set_shared_settings(self, values: dict) -> dict:
+        '''ToolHost: change shared geometry settings.'''
+        return self.call('set_shared_settings', values=values)
+
+    def place_pieces(self, values: dict) -> dict:
+        '''ToolHost: place block copies on the assembly floor.'''
+        return self.call('place_pieces', values=values)
+
+    def move_piece(self, values: dict) -> dict:
+        '''ToolHost: move one assembled piece.'''
+        return self.call('move_piece', values=values)
+
+    def remove_pieces(self, uids: list) -> dict:
+        '''ToolHost: remove assembled pieces by uid.'''
+        return self.call('remove_pieces', uids=uids)
+
+    def clear_assembly(self) -> dict:
+        '''ToolHost: remove all assembled pieces.'''
+        return self.call('clear_assembly')
+
+    def auto_place(
+        self, beds: Optional[list] = None, by_color: bool = True, even: bool = True
+    ) -> dict:
+        '''ToolHost: repack pieces onto print beds.'''
+        return self.call('auto_place', beds=beds, by_color=by_color, even=even)
+
+    def set_beds(self, values: dict) -> dict:
+        '''ToolHost: change print bed settings.'''
+        return self.call('set_beds', values=values)
+
+    def screenshot(self, tab: str = 'current') -> dict:
+        '''ToolHost: capture a tab view as base64 PNG.'''
+        return self.call('screenshot', tab=tab)
+
+    def set_camera(self, preset: str) -> dict:
+        '''ToolHost: point the camera at a standard view.'''
+        return self.call('set_camera', preset=preset)
+
+    def show_tab(self, index: int) -> dict:
+        '''ToolHost: switch the main window tab.'''
+        return self.call('show_tab', index=index)
+
+    def export_print(
+        self,
+        directory: Optional[str] = None,
+        file_format: Optional[str] = None,
+        per_bed: Optional[bool] = None,
+    ) -> dict:
+        '''ToolHost: export the print layout to files.'''
+        return self.call(
+            'export_print',
+            directory=directory,
+            file_format=file_format,
+            per_bed=per_bed,
+        )
+
+    def save_project(self, path: Optional[str] = None) -> dict:
+        '''ToolHost: save the current project.'''
+        return self.call('save_project', path=path)
 
     @Slot(int, str, object)
     def _dispatch(self, seq: int, method: str, kwargs: dict) -> None:
@@ -677,7 +767,10 @@ class AgentBridge(QObject):
             if image is not None and not image.isNull():
                 buffer = QBuffer()
                 buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-                image.save(cast(QIODevice, buffer), b"PNG")
+                # NOTE: PySide6 rejects a bytes format on the QIODevice
+                # overload at runtime ("wrong argument values") although the
+                # stubs advertise it; a str works, hence the ignore.
+                image.save(cast(QIODevice, buffer), "PNG")  # type: ignore[call-overload]
                 png_bytes: bytes = bytes(buffer.data().data())
                 return {
                     "png": base64.b64encode(png_bytes).decode("ascii"),

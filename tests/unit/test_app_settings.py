@@ -2,8 +2,8 @@
 File:   test_app_settings.py
 Brief:  Unit tests for persistent application preferences.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 '''
 
 from __future__ import annotations
@@ -61,14 +61,32 @@ def test_invalid_values_rejected(isolated_settings: Path) -> None:
     assert load_app_settings() == AppSettings()
 
 
-def test_unknown_format_rejected() -> None:
-    '''Default format must be one of the supported export formats.'''
-    with pytest.raises(ValueError, match="default_format"):
-        AppSettings(default_format="OBJ")
+def test_unknown_format_falls_back_to_step() -> None:
+    '''Unknown default format coerces to STEP instead of rejecting.'''
+    assert AppSettings(default_format="OBJ").default_format == "STEP"
 
 
-def test_settings_path_uses_documents() -> None:
+def test_unknown_format_on_load_preserves_other_fields(
+    isolated_settings: Path
+) -> None:
+    '''A bad default_format only coerces that one field on load.'''
+    save_app_settings(AppSettings())
+    payload = json.loads(isolated_settings.read_text(encoding="utf-8"))
+    payload["default_format"] = "OBJ"
+    payload["undo_depth"] = 42
+    isolated_settings.write_text(json.dumps(payload), encoding="utf-8")
+    loaded = load_app_settings()
+    assert loaded.default_format == "STEP"
+    assert loaded.undo_depth == 42
+
+
+def test_settings_path_uses_documents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     '''The settings file lives next to the template library.'''
+    fake_home = tmp_path / "home"
+    (fake_home / "Documents").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
     path = app_settings_path()
     assert path.name == "settings.json"
     assert path.parent.name == "BrickGen"

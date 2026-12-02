@@ -2,8 +2,8 @@
 File:   app.py
 Brief:  BrickGen PySide6 main window: project scene, parameters, template library.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 '''
 
 from __future__ import annotations
@@ -444,7 +444,7 @@ class MainWindow(QMainWindow):
         if conv_id is None:
             conv_id = self._chats.create_conversation().id
             self._chat_panel.set_book(self._chats)
-        self._chat_panel.stream_reset()
+        self._chat_panel.stream_reset(text)
         self._agent_engine.run_turn(self._chats, conv_id, text, params)
 
     def _on_chat_edit(self, message_id: str, text: str) -> None:
@@ -471,7 +471,7 @@ class MainWindow(QMainWindow):
         conv_id = self._chat_panel.current_conversation_id()
         if conv_id is None:
             return
-        self._chat_panel.stream_reset()
+        self._chat_panel.stream_reset(text)
         self._agent_engine.run_turn(
             self._chats, conv_id, text, params, edit_of_message_id=message_id
         )
@@ -750,6 +750,18 @@ class MainWindow(QMainWindow):
         )
         self._act_select_all.triggered.connect(self._on_select_all)
         edit_menu.addAction(self._act_select_all)
+        # Scene-scope the edit shortcuts: with the default WindowShortcut
+        # context they fire no matter what has focus and steal Ctrl+C/V/A/Z
+        # from the chat composer and other sidebar text fields.
+        for act in (
+            self._act_undo,
+            self._act_redo,
+            self._act_copy,
+            self._act_paste,
+            self._act_select_all,
+        ):
+            act.setParent(self._tabs)
+            act.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         edit_menu.addSeparator()
         self._act_cross_select = QAction("&Cross-select mode", self)
         self._act_cross_select.setCheckable(True)

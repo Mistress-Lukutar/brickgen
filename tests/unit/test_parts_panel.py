@@ -2,8 +2,8 @@
 File:   test_parts_panel.py
 Brief:  Offscreen PlannedPartsPanel tests: per-variant thumbnail rendering.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 '''
 
 from __future__ import annotations

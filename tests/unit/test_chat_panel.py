@@ -2,8 +2,8 @@
 File:   test_chat_panel.py
 Brief:  Offscreen GUI tests for the AI chat panel integration through MainWindow.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 '''
 
 from __future__ import annotations
@@ -11,11 +11,13 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Iterator
+from typing import Any
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest  # noqa: E402
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
+from PySide6.QtGui import QKeyEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QToolButton  # noqa: E402
 
 from brickgen.gui.app import MainWindow  # noqa: E402
@@ -411,3 +413,64 @@ def test_conversation_switch_via_chat_list(window: MainWindow) -> None:
     # The current_conversation_id should now reflect the second conversation.
     new_cid = panel.current_conversation_id()
     assert new_cid is not None
+
+
+def _press(panel: Any, key: object, shift: bool = False) -> None:
+    if shift:
+        mods = Qt.KeyboardModifier.ShiftModifier
+    else:
+        mods = Qt.KeyboardModifier.NoModifier
+    event = QKeyEvent(QEvent.Type.KeyPress, key, mods)
+    panel._composer_key_event(event)  # type: ignore[arg-type]
+
+
+def test_enter_sends_and_shift_enter_newlines(
+    window: MainWindow,
+) -> None:
+    '''Enter (no Shift) emits send_requested; Shift+Enter inserts a newline.'''
+    panel = window._chat_panel
+    sent: list[str] = []
+    panel.send_requested.connect(sent.append)
+    panel.composer.setPlainText('hello')
+    _press(panel, Qt.Key.Key_Return)
+    assert sent == ['hello']
+    assert panel.composer.toPlainText() == ''
+
+    _press(panel, Qt.Key.Key_A)  # typing a letter never sends
+    _press(panel, Qt.Key.Key_Return, shift=True)
+    assert sent == ['hello']
+    assert panel.composer.toPlainText() == '\n'
+
+
+def test_composer_grows_with_content(window: MainWindow) -> None:
+    '''Multi-line text grows the composer; clearing shrinks it back.'''
+    panel = window._chat_panel
+    # In the fontless offscreen env doc_h ≈ lines px; need enough lines to
+    # push doc_h + 14 above the 44 px minimum (i.e. > 30 lines).
+    panel.composer.setFixedHeight(44)
+    base = panel.composer.height()
+    panel.composer.setPlainText('\n'.join(f'line{i}' for i in range(50)))
+    QApplication.processEvents()
+    grown = panel.composer.height()
+    assert grown > base
+    panel.composer.setPlainText('')
+    QApplication.processEvents()
+    assert panel.composer.height() == 44
+
+
+def test_esc_cancels_edit(window: MainWindow) -> None:
+    '''Esc with an active edit target calls cancel_edit.'''
+    from PySide6.QtCore import Qt as QtCoreQt  # noqa: E402
+
+    panel = window._chat_panel
+    assert panel._edit_target_id is None
+    panel.begin_edit('msg-1')
+    assert panel._edit_target_id == 'msg-1'
+
+    event = QKeyEvent(
+        QEvent.Type.KeyPress,
+        QtCoreQt.Key.Key_Escape,
+        QtCoreQt.KeyboardModifier.NoModifier,
+    )
+    panel._composer_key_event(event)  # type: ignore[arg-type]
+    assert panel._edit_target_id is None

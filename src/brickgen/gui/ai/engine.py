@@ -2,8 +2,8 @@
 File:   engine.py
 Brief:  ChatEngine: agent turns on a background asyncio thread -> Qt signals.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 
 One daemon thread hosts a persistent asyncio event loop; agent turns are
 submitted with ``run_coroutine_threadsafe``.  Every loop event tuple is

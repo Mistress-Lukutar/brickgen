@@ -2,8 +2,8 @@
 File:   app_settings.py
 Brief:  Persistent application preferences (precisions, default format).
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 '''
 
 from __future__ import annotations
@@ -87,12 +87,17 @@ class AppSettings(BaseModel):
     @field_validator("default_format")
     @classmethod
     def _validate_format(cls, value: str) -> str:
-        '''Restrict the default export format to the supported set.'''
+        '''Normalize the default export format; unknown values fall back.
+
+        One bad value must not reject the whole file — that would
+        silently reset every other preference on the next save.
+        '''
         normalized = value.upper()
         if normalized not in SUPPORTED_FORMATS:
-            raise ValueError(
-                f"default_format must be one of {', '.join(SUPPORTED_FORMATS)}"
+            logger.warning(
+                "default_format %r unsupported; falling back to STEP", value
             )
+            return "STEP"
         return normalized
 
 

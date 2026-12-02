@@ -2,6 +2,6 @@
 File:   __init__.py
 Brief:  GUI package - tkinter application with embedded 3D preview.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 '''

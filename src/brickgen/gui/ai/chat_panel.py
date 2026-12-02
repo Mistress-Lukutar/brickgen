@@ -4,8 +4,8 @@ Brief:  AI chat sidebar panel: conversation list (history drawer), message
         rendering with messenger-style bubbles, composer, streaming, and
         tool-confirmation banner.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 
 Talks to the rest of the app only through Qt signals (outgoing) and
 slots/methods (incoming). Does NOT import MainWindow, ChatEngine, or
@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPalette, QPixmap
+from PySide6.QtGui import QColor, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QTextBrowser,
     QToolButton,
     QVBoxLayout,
@@ -85,7 +86,9 @@ class ChatPanel(QWidget):
         self._image_cache: dict[str, list[bytes]] = {}
         self._stream_text = ""
         self._live_widget: Optional[QWidget] = None
-        self._live_reasoning_label: Optional[QLabel] = None
+        self._live_reasoning_toggle: Optional[QToolButton] = None
+        self._live_reasoning_body: Optional[QTextBrowser] = None
+        self._stream_reasoning_text = ""
         self._live_tools_layout: Optional[QVBoxLayout] = None
         self._live_browser: Optional[TextBrowserSized] = None
         self._busy_sensitive: list[QWidget] = []
@@ -102,6 +105,13 @@ class ChatPanel(QWidget):
         '''Return the hex name of a palette color role.'''
         return self.palette().color(role).name()
 
+    def _mix(self, fg: QColor, bg: QColor, ratio: float) -> str:
+        '''Blend fg toward bg by ratio (0..1) and return a hex color.'''
+        r = round(fg.red() + (bg.red() - fg.red()) * ratio)
+        g = round(fg.green() + (bg.green() - fg.green()) * ratio)
+        b = round(fg.blue() + (bg.blue() - fg.blue()) * ratio)
+        return QColor(r, g, b).name()
+
     def _apply_styles(self) -> None:
         '''Compute palette-derived colors once at build time.'''
         c = self._c
@@ -116,6 +126,16 @@ class ChatPanel(QWidget):
         self._col_highlight = c(QPalette.ColorRole.Highlight)
         self._col_highlight_text = c(QPalette.ColorRole.HighlightedText)
         self._col_light = c(QPalette.ColorRole.Light)
+
+        pal = self.palette()
+        win = pal.color(QPalette.ColorRole.Window)
+        wt = pal.color(QPalette.ColorRole.WindowText)
+        dark = win.lightness() < 128
+        self._col_muted = self._mix(wt, win, 0.40)
+        self._col_dim = self._mix(wt, win, 0.55)
+        self._col_bubble = self._mix(win, wt, 0.14)
+        self._col_error = '#ff7575' if dark else '#b00000'
+        self._col_success = '#4cc15e' if dark else '#3fa34d'
 
     def changeEvent(self, event: Any) -> None:
         '''Re-apply palette-derived styles on theme change.'''
@@ -213,7 +233,7 @@ class ChatPanel(QWidget):
         self._hint_label = QLabel("No messages yet\nAsk the agent to build something")
         self._hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._hint_label.setStyleSheet(
-            f"color: {self._col_mid}; font-size: 10pt; font-style: italic;"
+            f"color: {self._col_muted}; font-size: 10pt; font-style: italic;"
         )
         self._hint_label.setVisible(False)
         self.messages_layout.insertWidget(0, self._hint_label)
@@ -244,7 +264,7 @@ class ChatPanel(QWidget):
         # Edit cue
         self.edit_cue = QLabel("\u270e\u200b Editing message \u2014 Esc to cancel")
         self.edit_cue.setStyleSheet(
-            f"color: {self._col_mid}; font-style: italic; padding: 2px;"
+            f"color: {self._col_muted}; font-style: italic; padding: 2px;"
         )
         self.edit_cue.setVisible(False)
         self.edit_cue.mousePressEvent = lambda _: self.cancel_edit()  # type: ignore[assignment]
@@ -295,18 +315,21 @@ class ChatPanel(QWidget):
         composer_outer.setSpacing(6)
 
         self.composer = QPlainTextEdit()
-        self.composer.setPlaceholderText("Ask the agent\u2026  (Ctrl+Enter)")
+        self.composer.setPlaceholderText(
+            "Ask the agent\u2026  (Enter \u2014 send, Shift+Enter \u2014 newline)"
+        )
         self.composer.setMinimumHeight(44)
         self.composer.setMaximumHeight(120)
-        from PySide6.QtWidgets import QSizePolicy as QSp
-
-        self.composer.setSizePolicy(QSp.Policy.Expanding, QSp.Policy.Preferred)
+        self.composer.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
         self.composer.setStyleSheet(
             f"QPlainTextEdit {{ padding: 6px; background: {self._col_base}; "
             f"border: 1px solid {self._col_mid}; border-radius: 6px; }} "
             f"QPlainTextEdit:focus {{ border: 1px solid {self._col_highlight}; }}"
         )
         self.composer.keyPressEvent = self._composer_key_event  # type: ignore[method-assign]
+        self.composer.textChanged.connect(self._on_composer_text_changed)
         composer_outer.addWidget(self.composer)
 
         self.btn_send = QPushButton("Send")
@@ -323,23 +346,39 @@ class ChatPanel(QWidget):
     # --------------------------------------------------------- composer events
 
     def _composer_key_event(self, event: Any) -> None:
-        '''Ctrl+Enter sends; plain Enter inserts newline; Esc cancels edit.'''
+        '''Enter sends, Shift+Enter inserts a newline; Esc cancels edit.'''
         from PySide6.QtCore import Qt as QtCoreQt
         from PySide6.QtGui import QKeyEvent
 
         if isinstance(event, QKeyEvent):
             if (
-                event.modifiers() & QtCoreQt.KeyboardModifier.ControlModifier
-                and event.key() == QtCoreQt.Key.Key_Return
+                event.key() in (
+                    QtCoreQt.Key.Key_Return,
+                    QtCoreQt.Key.Key_Enter,
+                )
+                and not (
+                    event.modifiers()
+                    & QtCoreQt.KeyboardModifier.ShiftModifier
+                )
             ):
                 self._on_send_clicked()
                 return
-            if event.key() == QtCoreQt.Key.Key_Escape and self._edit_target_id:
+            if (
+                event.key() == QtCoreQt.Key.Key_Escape
+                and self._edit_target_id
+            ):
                 self.cancel_edit()
                 return
 
-        # Fall through to normal key handling (newline on Enter)
+        # Fall through to normal key handling (Shift+Enter newline etc.)
         QPlainTextEdit.keyPressEvent(self.composer, event)  # type: ignore[arg-type]
+
+    def _on_composer_text_changed(self) -> None:
+        '''Grow the composer with its content (44..120 px), then scroll.'''
+        doc_h = int(self.composer.document().size().height())
+        new_h = max(44, min(120, doc_h + 14))
+        if new_h != self.composer.height():
+            self.composer.setFixedHeight(new_h)
 
     def _on_send_clicked(self) -> None:
         '''Handle send / stop button clicks.'''
@@ -430,7 +469,7 @@ class ChatPanel(QWidget):
             date_lbl = self._format_date(conv.updated_at)
             date_l = QLabel(date_lbl)
             date_l.setStyleSheet(
-                f"color: {self._col_mid}; font-size: 8pt; background: transparent;"
+                f"color: {self._col_muted}; font-size: 8pt; background: transparent;"
             )
             info_vbox.addWidget(date_l)
 
@@ -441,7 +480,7 @@ class ChatPanel(QWidget):
             del_btn.setText("\u2715")
             del_btn.setToolTip("Delete conversation")
             del_btn.setStyleSheet(
-                f"color: {self._col_mid}; font-size: 10pt; "
+                f"color: {self._col_muted}; font-size: 10pt; "
                 "border: none; background: transparent;"
             )
             del_btn.setFixedSize(24, 24)
@@ -523,7 +562,10 @@ class ChatPanel(QWidget):
         safe_name = html.escape(str(name))
 
         text = f"Agent wants to run <b>{safe_name}</b>"
-        dim = f'<span style="color:#777; font-size:10pt;">{short_args}</span>'
+        dim = (
+            f'<span style="color:{self._col_muted}; font-size:10pt;">'
+            f'{short_args}</span>'
+        )
         self.banner_text.setText(text + "<br>" + dim)
         self.banner.setVisible(True)
 
@@ -566,8 +608,13 @@ class ChatPanel(QWidget):
 
     # ------------------------------------------------------ streaming area
 
-    def stream_reset(self) -> None:
-        '''Clear any previous live widget; create a new streaming container.'''
+    def stream_reset(self, user_text: str = "") -> None:
+        '''Clear any previous live widget; create a new streaming container.
+
+        Args:
+            user_text: Optional just-sent message text to echo as a bubble.
+        '''
+        self._hint_label.setVisible(False)
         self._stream_text = ""
         if self._live_widget is not None:
             self._live_widget.setParent(None)
@@ -578,13 +625,59 @@ class ChatPanel(QWidget):
         live_layout = QVBoxLayout(self._live_widget)
         live_layout.setContentsMargins(4, 2, 4, 2)
 
-        # Reasoning label (dim, italic, hidden until text arrives)
-        self._live_reasoning_label = QLabel()
-        self._live_reasoning_label.setStyleSheet(
-            "color: #999; font-style: italic; font-size: 10pt;"
+        # Render pending user message bubble (first item)
+        if user_text:
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(0)
+            row_layout.addStretch(1)
+            frame = QFrame()
+            frame.setMaximumWidth(getattr(self, '_last_bubble_max_w', 300))
+            frame.setStyleSheet(
+                f"QFrame {{ background: {self._col_highlight}; border-radius: 12px; "
+                f"color: {self._col_highlight_text}; padding: 8px 12px; }}"
+            )
+            frame_layout = QVBoxLayout(frame)
+            frame_layout.setContentsMargins(0, 0, 0, 0)
+            browser = TextBrowserSized()
+            browser.setMarkdown(user_text)
+            browser.setStyleSheet(
+                "background: transparent; border: none; font-size: 11pt;"
+            )
+            frame_layout.addWidget(browser)
+            row_layout.addWidget(frame)
+            live_layout.insertWidget(0, row)
+
+        # Reasoning: collapsed header shows the latest line; expanding
+        # reveals the full dim italic text. Deltas accumulate across the
+        # turn (events are per-SSE-chunk deltas, not cumulative text).
+        self._stream_reasoning_text = ""
+        self._live_reasoning_toggle = QToolButton()
+        self._live_reasoning_toggle.setCheckable(True)
+        self._live_reasoning_toggle.setChecked(False)
+        self._live_reasoning_toggle.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
         )
-        self._live_reasoning_label.setVisible(False)
-        live_layout.addWidget(self._live_reasoning_label)
+        self._live_reasoning_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self._live_reasoning_toggle.setStyleSheet(
+            f"QToolButton {{ background: transparent; border: none; "
+            f"color: {self._col_muted}; font-style: italic; "
+            f"font-size: 10pt; text-align: left; }}"
+        )
+        self._live_reasoning_toggle.setVisible(False)
+        self._live_reasoning_toggle.toggled.connect(self._on_reasoning_toggled)
+        live_layout.addWidget(self._live_reasoning_toggle)
+
+        self._live_reasoning_body = QTextBrowser()
+        self._live_reasoning_body.setReadOnly(True)
+        self._live_reasoning_body.setMaximumHeight(180)
+        self._live_reasoning_body.setStyleSheet(
+            f"background: transparent; border: none; font-size: 10pt; "
+            f"font-style: italic; color: {self._col_dim};"
+        )
+        self._live_reasoning_body.setVisible(False)
+        live_layout.addWidget(self._live_reasoning_body)
 
         # Tool lines layout
         self._live_tools_layout = QVBoxLayout()
@@ -597,6 +690,11 @@ class ChatPanel(QWidget):
             "background: transparent; border: none; font-size: 11pt;"
         )
         live_layout.addWidget(self._live_browser)
+
+        # Keep the streaming rows packed at the top while the turn has
+        # produced little content; a layout without a stretch would spread
+        # the few rows over the whole panel height.
+        live_layout.addStretch(1)
 
         # Insert after the last message widget (before stretch)
         self.messages_layout.insertWidget(
@@ -611,13 +709,35 @@ class ChatPanel(QWidget):
         self._stream_text += text
         self._live_browser.setMarkdown(self._stream_text)
 
+    def _on_reasoning_toggled(self, checked: bool) -> None:
+        '''Expand/collapse the reasoning body and flip the arrow.'''
+        if self._live_reasoning_toggle is not None:
+            self._live_reasoning_toggle.setArrowType(
+                Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow
+            )
+        if self._live_reasoning_body is not None:
+            self._live_reasoning_body.setVisible(checked)
+
     def stream_reasoning(self, text: str) -> None:
-        '''Show reasoning text in the dim italic label.'''
-        if self._live_reasoning_label is None:
+        '''Accumulate one reasoning delta and refresh the collapsed line.
+
+        Args:
+            text: New reasoning chunk (a delta, not the full text).
+        '''
+        if self._live_reasoning_toggle is None or self._live_reasoning_body is None:
             return
-        truncated = text[-300:] if len(text) > 300 else text
-        self._live_reasoning_label.setText(truncated)
-        self._live_reasoning_label.setVisible(True)
+        self._stream_reasoning_text += text
+        stripped = self._stream_reasoning_text.strip()
+        if not stripped:
+            return
+        lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+        current = lines[-1] if lines else ""
+        metrics = self._live_reasoning_toggle.fontMetrics()
+        self._live_reasoning_toggle.setText(
+            metrics.elidedText(current, Qt.TextElideMode.ElideRight, 280)
+        )
+        self._live_reasoning_body.setPlainText(stripped)
+        self._live_reasoning_toggle.setVisible(True)
 
     def stream_tool_start(self, call_id: str, name: str, arguments: object) -> None:
         '''Add a tool-start line to the live tools layout.'''
@@ -627,7 +747,7 @@ class ChatPanel(QWidget):
         short = args_str[:40]
         label = QLabel(f"\u2699\u200b {name} ({short})")
         label.setProperty("call_id", call_id)
-        label.setStyleSheet("color: #888; font-size: 10pt;")
+        label.setStyleSheet(f"color: {self._col_muted}; font-size: 10pt;")
         self._live_tools_layout.addWidget(label)  # BUG FIX: was missing
 
     def stream_tool_result(
@@ -656,7 +776,7 @@ class ChatPanel(QWidget):
             self._image_cache[call_id] = raws
 
         prefix = "\u2714" if not is_error else "\u2718"
-        color = "#b00" if is_error else "#3fa34d"
+        color = self._col_error if is_error else self._col_success
         for i in range(self._live_tools_layout.count()):
             item = self._live_tools_layout.itemAt(i)
             if item is None:
@@ -796,16 +916,23 @@ class ChatPanel(QWidget):
         column.setContentsMargins(0, 2, 0, 2)
         column.setSpacing(2)
 
+        # Extra viewport height must not inflate message rows: Fixed keeps
+        # each container at its natural content height (bubbles otherwise
+        # stretch across the whole panel when the conversation is short).
+        container.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
+
         # Role caption (tiny label above bubble, aligned with it)
         role_label = QLabel(self._role_caption(msg.role))
-        role_label.setStyleSheet(f"color: {self._col_mid}; font-size: 8pt;")
+        role_label.setStyleSheet(f"color: {self._col_muted}; font-size: 8pt;")
         role_label.setAlignment(
             Qt.AlignmentFlag.AlignRight if is_user else Qt.AlignmentFlag.AlignLeft
         )
         column.addWidget(role_label)
 
         # Bubble frame
-        bubble_bg = self._col_highlight if is_user else self._col_mid
+        bubble_bg = self._col_highlight if is_user else self._col_bubble
         bubble_text = self._col_highlight_text if is_user else self._col_windowtext
 
         bubble_frame = QFrame()
@@ -872,7 +999,7 @@ class ChatPanel(QWidget):
                     sensitive.append(prev_btn)
 
                 idx_label = QLabel(f"{current_idx + 1}/{len(versions)}")
-                idx_label.setStyleSheet(f"color: {self._col_mid}; font-size: 9pt;")
+                idx_label.setStyleSheet(f"color: {self._col_muted}; font-size: 9pt;")
                 btn_row.addWidget(idx_label)
 
                 if current_idx < len(versions) - 1:
@@ -887,7 +1014,7 @@ class ChatPanel(QWidget):
                     sensitive.append(next_btn)
 
             flat_btn_qss = (
-                f"QToolButton {{ background: transparent; color: {self._col_mid}; "
+                f"QToolButton {{ background: transparent; color: {self._col_muted}; "
                 f"border: none; font-size: 9pt; }}"
                 f"QToolButton:hover {{ color: {self._col_text}; }}"
             )
@@ -958,7 +1085,7 @@ class ChatPanel(QWidget):
         header_btn.setText(title)
         header_btn.setStyleSheet(
             f"QToolButton {{ text-align: left; font-size: 11pt; "
-            f"background: transparent; border: none; color: {self._col_mid}; }}"
+            f"background: transparent; border: none; color: {self._col_windowtext}; }}"
         )
 
         body = QTextBrowser()
@@ -967,7 +1094,7 @@ class ChatPanel(QWidget):
         body.setMarkdown("```json\n" + md_json + "\n```")
         body.setStyleSheet(
             f"background: {self._col_base}; border: none; font-size: 10pt; "
-            "font-family: monospace; color: #666;"
+            f"font-family: monospace; color: {self._col_text};"
         )
         body.setMaximumHeight(140)
 
@@ -985,7 +1112,7 @@ class ChatPanel(QWidget):
         content = part.get("content", "")
         is_error = part.get("is_error", False)
 
-        header_color = "#3fa34d" if not is_error else "#d04040"
+        header_color = self._col_success if not is_error else self._col_error
         bg = self._col_window if dark else "#fafafa"
         border = self._col_mid if dark else "#ddd"
 
@@ -1018,7 +1145,7 @@ class ChatPanel(QWidget):
         content_browser.setMarkdown(content if content else "(empty)")
         content_browser.setStyleSheet(
             f"background: {self._col_base}; border: none; font-size: 10pt; "
-            "font-family: monospace; color: #666;"
+            f"font-family: monospace; color: {self._col_text};"
         )
         body_layout.addWidget(content_browser)
 

@@ -3,8 +3,8 @@ File:   tools.py
 Brief:  BrickGen agent tools: scene inspection, block/assembly editing,
         print placement, screenshots, camera and file operations.
 Author: Mistress-Lukutar
-Date:   2026-11-30
-Version: v1.1.0
+Date:   2026-12-02
+Version: v1.1.1
 
 Every executor calls a ToolHost (the GUI bridge in the app, a stub in
 tests) and formats its result as a JSON string for the model.  Destructive
